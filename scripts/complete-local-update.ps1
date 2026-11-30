@@ -3,22 +3,36 @@ $ErrorActionPreference = 'Stop'
 $plan = Get-Content -LiteralPath $PlanPath -Raw | ConvertFrom-Json
 . "$PSScriptRoot/offline-update-utils.ps1"
 $recoveryIncomplete=$false
+$waitingReason=$null
+$waitingDetails=@()
 function Write-State([string]$phase, [string]$message) {
-    [ordered]@{ phase=$phase; message=$message; time=(Get-Date).ToString('o'); processId=$PID; version=$plan.version } |
-        ConvertTo-Json | Set-Content -LiteralPath $plan.statusPath -Encoding utf8
+    $state=[ordered]@{ phase=$phase; message=$message; time=(Get-Date).ToString('o'); processId=$PID; version=$plan.version }
+    if ($phase -eq 'waiting') { $state.waitingReason=$script:waitingReason; $state.waitingDetails=@($script:waitingDetails) }
+    $state | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $plan.statusPath -Encoding utf8
 }
 function Test-Idle {
+    $script:waitingReason=$null; $script:waitingDetails=@()
     $running = @(Get-CimInstance Win32_Process -Filter "Name='goland64.exe'" | Where-Object {
         $candidate=$_
         $candidate.ExecutablePath -and [IO.Path]::GetFullPath($candidate.ExecutablePath) -eq $plan.ideExecutable -and
             @($plan.waitProcesses | Where-Object { $_.processId -eq $candidate.ProcessId -and $_.created -eq $candidate.CreationDate.ToUniversalTime().Ticks }).Count -gt 0
     })
-    if ($running.Count) { return $false }
+    if ($running.Count) {
+        $script:waitingReason='target_process_running'
+        $script:waitingDetails=@($running | ForEach-Object {
+            @{processId=$_.ProcessId; startedAt=$_.CreationDate.ToUniversalTime().ToString('o'); executable=$_.ExecutablePath}
+        })
+        return $false
+    }
     foreach ($pluginDirectory in @($plan.plugin, $plan.legacy)) {
         if (!(Test-Path -LiteralPath $pluginDirectory)) { continue }
         foreach ($jar in @(Get-ChildItem -LiteralPath $pluginDirectory -Filter '*.jar' -Recurse -File)) {
             try { $held = [IO.File]::Open($jar.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None); $held.Dispose() }
-            catch [IO.IOException] { return $false }
+            catch [IO.IOException] {
+                $script:waitingReason='jar_access_blocked'
+                $script:waitingDetails=@(@{path=$jar.FullName; error=$_.Exception.Message})
+                return $false
+            }
         }
     }
     return $true
@@ -42,8 +56,20 @@ try {
     try { $ownsMutex = $updateMutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $ownsMutex = $true }
     if (!$ownsMutex) { throw 'Another offline plugin updater is already active.' }
     Verify-Payload
-    Write-State 'waiting' 'Close the selected GoLand processes normally and do not reopen them manually. This helper will install and relaunch after all target JAR locks are released. No process will be stopped.'
-    while (!(Test-Idle)) { if ($Once) { exit 2 }; Start-Sleep -Seconds 2 }
+    $lastWaitingState=$null
+    while (!(Test-Idle)) {
+        $waitingState=@{reason=$script:waitingReason;details=$script:waitingDetails} | ConvertTo-Json -Depth 6 -Compress
+        if ($waitingState -ne $lastWaitingState) {
+            $message=if ($script:waitingReason -eq 'target_process_running') {
+                'Waiting for the selected GoLand processes to exit normally. No process will be stopped.'
+            } else {
+                'Waiting for exclusive access to an installed JAR. The holder is not identified; do not reopen GoLand manually.'
+            }
+            Write-State 'waiting' $message
+            $lastWaitingState=$waitingState
+        }
+        if ($Once) { exit 2 }; Start-Sleep -Seconds 2
+    }
     Verify-Payload
     Write-State 'installing' 'IDE is closed; preserving old plugin directories before replacement.'
     New-Item -ItemType Directory -Path $plan.backup -Force | Out-Null

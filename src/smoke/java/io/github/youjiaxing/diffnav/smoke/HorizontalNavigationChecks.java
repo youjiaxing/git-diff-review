@@ -85,13 +85,13 @@ final class HorizontalNavigationChecks {
             if (!at("horizontal-origin.go") || waits < 10) return false;
             var two = (TwosideTextDiffViewer) stage.getActiveViewer();
             check.accept(two.getEditor1().getScrollingModel().getHorizontalScrollOffset() == 0 && two.getEditor2().getScrollingModel().getHorizontalScrollOffset() == 0,
-                    "review Back shows the first column without changing its file destination");
+                    "review Back restores the saved first-column viewport and file destination");
             action("DiffNavigation.Forward"); next();
         } else if (step == 5) {
             if (!at("horizontal-target.go") || waits < 10) return false;
             var two = (TwosideTextDiffViewer) stage.getActiveViewer();
             check.accept(two.getEditor2().getCaretModel().getOffset() == targetOffset && two.getEditor1().getScrollingModel().getHorizontalScrollOffset() == 0
-                    && two.getEditor2().getScrollingModel().getHorizontalScrollOffset() == 0, "review Forward keeps the method caret and resets horizontal viewport");
+                    && two.getEditor2().getScrollingModel().getHorizontalScrollOffset() == 0, "review Forward restores the method caret and saved horizontal viewport");
             navigate(added, "AddedDestination"); next();
         } else if (step == 6) {
             if (stage.getCurrentChange() == null || !stage.getCurrentChange().getFilePath().getName().equals("horizontal-added.go")

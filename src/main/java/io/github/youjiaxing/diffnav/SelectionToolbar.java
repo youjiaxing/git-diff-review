@@ -27,11 +27,15 @@ final class SelectionToolbar implements AutoCloseable {
     private boolean positioning;
 
     SelectionToolbar(Editor editor, List<JButton> buttons, BooleanSupplier valid, Runnable dismiss, Disposable owner) {
+        this(editor, buttons, null, valid, dismiss, owner);
+    }
+    SelectionToolbar(Editor editor, List<JButton> buttons, JComponent prefix, BooleanSupplier valid, Runnable dismiss, Disposable owner) {
         this.editor = editor; this.buttons = buttons; this.valid = valid; this.dismiss = dismiss;
         Disposer.register(owner, lifetime);
         var background = JBColor.namedColor("Popup.background", UIUtil.getPanelBackground());
         panel.setBackground(background);
         panel.setBorder(JBUI.Borders.empty(6));
+        if (prefix != null) panel.add(prefix);
         buttons.forEach(panel::add);
         surface.setBorder(JBUI.Borders.empty());
         surface.getViewport().setBackground(background);

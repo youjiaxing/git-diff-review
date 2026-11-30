@@ -43,6 +43,23 @@ $unrelated=Join-Path $fixture 'unrelated-plugin.txt';[IO.File]::WriteAllText($un
 & "$JdkPath/bin/java.exe" -cp "$fixture;$IdePath/lib/*" OfflineQueueFixture seed $plan.actionScript $plan.plugins $plan.archive $unrelated
 if($LASTEXITCODE -ne 0){throw 'Queue fixture initialization failed.'}
 $queueHash=(Get-FileHash -LiteralPath $plan.actionScript).Hash
+$processFixture=Join-Path $fixture 'process-wait-fixture.ps1'
+@'
+param([string]$PlanPath,[string]$Worker)
+$fixturePlan=Get-Content -LiteralPath $PlanPath -Raw|ConvertFrom-Json
+$global:DiffnavSimulatedProcess=[pscustomobject]@{ProcessId=556677;ExecutablePath=$fixturePlan.ideExecutable;CreationDate=[datetime]::new(2026,11,23,0,0,0,[DateTimeKind]::Utc)}
+function Get-CimInstance { param([string]$Filter) $global:DiffnavSimulatedProcess }
+& $Worker -PlanPath $PlanPath -Once
+exit $LASTEXITCODE
+'@ | Set-Content -LiteralPath $processFixture -Encoding utf8
+$plan.waitProcesses=@(@{processId=556677;created=([datetime]::new(2026,11,23,0,0,0,[DateTimeKind]::Utc)).Ticks})
+$plan|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $planPath -Encoding utf8
+& $pwsh -NoProfile -File $processFixture -PlanPath $planPath -Worker $worker
+Assert ($LASTEXITCODE -eq 2) 'a selected running process keeps the worker waiting'
+$processState=Get-Content -LiteralPath $plan.statusPath -Raw|ConvertFrom-Json
+Assert ($processState.waitingReason -eq 'target_process_running' -and $processState.waitingDetails[0].processId -eq 556677) 'waiting records the matching process identity'
+Assert ((Get-FileHash -LiteralPath $oldJar).Hash -eq $oldHash -and (Get-FileHash -LiteralPath $plan.actionScript).Hash -eq $queueHash -and !(Test-Path -LiteralPath $plan.backup)) 'process waiting leaves installed payload, queue and backup unchanged'
+$plan.waitProcesses=@();$plan|ConvertTo-Json -Depth 6|Set-Content -LiteralPath $planPath -Encoding utf8
 $queueHeld=[IO.File]::Open($plan.actionScript,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
 try { & "$JdkPath/bin/java.exe" -cp $plan.helperClasspath QueuePluginUpdate clear-own $plan.actionScript $plan.plugins *> (Join-Path $fixture 'unreadable-queue-output.txt');$queueExit=$LASTEXITCODE } finally {$queueHeld.Dispose()}
 Assert ($queueExit -ne 0) 'unreadable startup queue stops cleanup instead of masquerading as an absent queue'
@@ -50,6 +67,8 @@ Assert ((Get-FileHash -LiteralPath $plan.actionScript).Hash -eq $queueHash) 'fai
 $held=[IO.File]::Open($oldJar,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
 try { & $pwsh -NoProfile -File $worker -PlanPath $planPath -Once; $lockedExit=$LASTEXITCODE } finally {$held.Dispose()}
 Assert ($lockedExit -eq 2) 'locked installed JAR returns waiting instead of deleting or installing'
+$lockedState=Get-Content -LiteralPath $plan.statusPath -Raw|ConvertFrom-Json
+Assert ($lockedState.waitingReason -eq 'jar_access_blocked' -and $lockedState.waitingDetails[0].path -eq $oldJar) 'waiting records the exact JAR access blocker without guessing its holder'
 Assert ((Get-FileHash -LiteralPath $oldJar).Hash -eq $oldHash) 'locked old payload remains byte-for-byte intact'
 Assert (!(Test-Path -LiteralPath $plan.backup)) 'waiting state makes no backup move or queue mutation'
 Assert ((Get-FileHash -LiteralPath $plan.actionScript).Hash -eq $queueHash) 'waiting keeps all original startup commands intact'
@@ -73,6 +92,7 @@ $plan.backup=Join-Path $config 'diffnav-update/backup-success';$plan|ConvertTo-J
 & $pwsh -NoProfile -File $worker -PlanPath $planPath -Once
 Assert ($LASTEXITCODE -eq 0) 'released lock permits an offline update'
 Assert ((Get-Content -LiteralPath $plan.statusPath -Raw|ConvertFrom-Json).phase -eq 'installed') 'successful update reports installed'
+Assert (!$((Get-Content -LiteralPath $plan.statusPath -Raw|ConvertFrom-Json).PSObject.Properties['waitingReason'])) 'installed state does not retain an obsolete waiting reason'
 Assert ((Get-FileHash -LiteralPath "$plugin/lib/git-diff-review-$pluginVersion.jar").Hash -eq $plan.jarHash) 'installed JAR matches the verified package'
 Assert ((Get-FileHash -LiteralPath "$($plan.backup)/git-diff-review/lib/old-version.jar").Hash -eq $oldHash) 'old plugin remains recoverable outside plugin discovery'
 Assert (@(Get-ChildItem -LiteralPath "$plugin/lib" -File).Count -eq 1) 'installation contains exactly one plugin version'

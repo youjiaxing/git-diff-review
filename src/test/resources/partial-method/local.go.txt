@@ -1,0 +1,55 @@
+package example
+
+// GetRegionGroupType returns the region grouping enum.
+func (s *profileStateSnapshot) GetRegionGroupType() RegionGroupType.Enum {
+	if s.regionGroupTypeLoaded {
+		return s.regionGroupType
+	}
+	regionId := appruntime.GetRegionId(s.ctx)
+	group := s.source.groupQry.GetRegionGroup(s.ctx, regionId)
+	s.regionGroupTypeLoaded = true
+	s.regionGroupType = RegionGroupType.NewServer
+	if group.Phase >= GroupPhase.SinglePhase {
+		s.regionGroupType = RegionGroupType.GroupServer
+	}
+	return s.regionGroupType
+}
+
+// GetAccountAgeDays returns account age and query validity.
+func (s *profileStateSnapshot) GetAccountAgeDays() (days int, valid bool) {
+	if s.accountAgeDaysLoaded {
+		return s.accountAgeDays, s.accountAgeDaysValid
+	}
+	s.accountAgeDaysLoaded = true
+	signupTime, exists := s.source.userQry.GetSignupTime(s.ctx, s.userId)
+	if !exists {
+		applog.Logger.Warn(s.ctx, "user query failed", applog.UserIdField(s.userId))
+		return 0, false
+	}
+	startDay := clock.Parse(signupTime).BeginOfDay()
+	nowDay := clock.Parse(s.now).BeginOfDay()
+	if signupTime <= 0 || s.now <= 0 || startDay.TimeStamp() > nowDay.TimeStamp() {
+		return 0, false
+	}
+	s.accountAgeDays = clock.SpanDays(startDay, nowDay)
+	s.accountAgeDaysValid = true
+	return s.accountAgeDays, true
+}
+
+// GetLotteryDailyDrawTimes is a separate unselected addition.
+func (s *profileStateSnapshot) GetLotteryDailyDrawTimes() int {
+	s.loadLotteryDrawTimes()
+	return s.lotteryDailyDrawTimes
+}
+
+func (s *profileStateSnapshot) loadLotteryDrawTimes() {
+	if s.lotteryDrawTimesLoaded {
+		return
+	}
+	dailyDrawTimes, totalDrawTimes := s.source.lotteryQry.GetUserDrawTimes(s.ctx, s.userId)
+	s.lotteryDailyDrawTimes = int(dailyDrawTimes)
+	s.lotteryTotalDrawTimes = int(totalDrawTimes)
+	s.lotteryDrawTimesLoaded = true
+}
+
+func (s *profileStateSnapshot) Next() int { return 1 }

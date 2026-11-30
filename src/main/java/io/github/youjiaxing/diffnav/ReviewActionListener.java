@@ -22,8 +22,17 @@ public final class ReviewActionListener implements AnActionListener {
         var project = event.getProject();
         if (project == null) return;
         String id = ActionManager.getInstance().getId(action);
-        int direction = "Back".equals(id) ? -1 : "Forward".equals(id) ? 1 : 0;
+        if ("Vcs.Diff.ShowDiffInNewWindow".equals(id) || "Vcs.Diff.ShowDiffInEditorTab".equals(id))
+            DiffWindowPositionService.prepareAll("Vcs.Diff.ShowDiffInNewWindow".equals(id),
+                    event.getData(com.intellij.openapi.fileEditor.impl.EditorWindow.DATA_KEY));
+        else {
+            var positions = project.getServiceIfCreated(DiffWindowPositionService.class);
+            if (positions != null) positions.cancel();
+        }
+        int direction = com.intellij.ui.navigation.History.KEY.getData(event.getDataContext()) != null ? 0
+                : "Back".equals(id) ? -1 : "Forward".equals(id) ? 1 : 0;
         var service = project.getService(StageNavigationService.class);
+        service.cancelSourceRestore();
         var context = event.getDataContext();
         var compare = project.getService(SourceCompareService.class);
         compare.cancel();

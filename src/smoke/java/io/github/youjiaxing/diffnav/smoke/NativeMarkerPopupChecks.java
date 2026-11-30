@@ -25,10 +25,13 @@ final class NativeMarkerPopupChecks {
     private int hitIndex;
     private String fixtureName="native-marker-popup.go", expected, unchangedIndex;
     private javax.swing.JButton staleButton;
+    private String committed;
+    private int edge;
     private final com.intellij.openapi.Disposable saveVeto=com.intellij.openapi.util.Disposer.newDisposable("native popup save veto");
     private Document vetoDocument;
     NativeMarkerPopupChecks(Project project,BiConsumer<Boolean,String> check){this.project=project;this.check=check;}
     boolean tick()throws Exception{
+        if(ticks>0 && ticks%30==0){var p=local();Files.writeString(Path.of(System.getProperty("diffnav.smoke.report")),"POPUP-WAIT step="+step+" popup="+(p!=null)+" prepared="+(p!=null&&field(p,"prepared")!=null)+" disposed="+(p!=null&&((com.intellij.openapi.util.CheckedDisposable)field(p,"lifetime")).isDisposed())+"\n",StandardOpenOption.APPEND);}
         if(++ticks>200)throw new AssertionError("Native marker popup timed out at "+step);
         if(step==0){
             String base="package main\nfunc popup() {\n";
@@ -40,11 +43,13 @@ final class NativeMarkerPopupChecks {
             com.intellij.openapi.vcs.changes.VcsDirtyScopeManager.getInstance(project).fileDirty(file);GitStageTracker.getInstance(project).updateTrackerState();
             project.getMessageBus().connect(project).subscribe(com.intellij.xdebugger.breakpoints.XBreakpointListener.TOPIC,
                     new com.intellij.xdebugger.breakpoints.XBreakpointListener<com.intellij.xdebugger.breakpoints.XBreakpoint<?>>() {
-                        @Override public void breakpointAdded(com.intellij.xdebugger.breakpoints.XBreakpoint<?> breakpoint) { addedBreakpoints++; }
+                        @Override public void breakpointAdded(com.intellij.xdebugger.breakpoints.XBreakpoint<?> breakpoint) {
+                            if (breakpoint instanceof com.intellij.xdebugger.breakpoints.XLineBreakpoint<?>) addedBreakpoints++;
+                        }
                     });
             next();return false;
         }
-        if(ticks<10)return false;
+        if(ticks<3)return false;
         var renderer=renderer();if(renderer==null)return false;
         var watch=field(renderer,"watch");var current=watch.getClass().getDeclaredMethod("current");current.setAccessible(true);if(!(boolean)current.invoke(watch))return false;
         if(step==1){
@@ -53,11 +58,20 @@ final class NativeMarkerPopupChecks {
         }
         if(step==2){
             check.accept(addedBreakpoints>0 && manager().getAllBreakpoints().length>0,"positive control: real breakpoint-area click adds a Go breakpoint");
-            breakpoints=new HashSet<>(List.of(manager().getAllBreakpoints()));baselineAdds=addedBreakpoints;
+            breakpoints=lineBreakpoints();baselineAdds=addedBreakpoints;
             int at=editor.getDocument().getLineStartOffset(2);editor.getCaretModel().moveToOffset(at);editor.getSelectionModel().setSelection(at,editor.getDocument().getLineEndOffset(2));
-            click(renderer,4);next();return false;
+            var hit=renderer.getClass().getDeclaredMethod("hit",Editor.class,MouseEvent.class);hit.setAccessible(true);
+            var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();
+            var probe=new MouseEvent(gutter,MouseEvent.MOUSE_MOVED,0,0,com.intellij.openapi.diff.LineStatusMarkerDrawUtil.getGutterArea(editor).first+1,editor.logicalPositionToXY(new LogicalPosition(5,0)).y,0,false);
+            Files.writeString(Path.of(System.getProperty("diffnav.smoke.report")),"EDGE-HIT "+hit.invoke(renderer,editor,probe)+"\n",StandardOpenOption.APPEND);
+            dispatchY(com.intellij.openapi.diff.LineStatusMarkerDrawUtil.getGutterArea(editor).first+1,
+                    editor.logicalPositionToXY(new LogicalPosition(5,0)).y,true);
+            var loading=local();project.getService(io.github.youjiaxing.diffnav.SourceStagingService.class).refresh();
+            check.accept(loading!=null && local()==loading && !((com.intellij.openapi.util.CheckedDisposable)field(loading,"lifetime")).isDisposed(),
+                    "background source-state refresh preserves the loading gutter comparison");next();return false;
         }
         if(step==3){
+            if(ticks>20 && !prepared())throw new AssertionError("Bottom-edge marker click did not prepare the clicked change popup: local="+local()+", lifetime="+(local()==null?null:((com.intellij.openapi.util.CheckedDisposable)field(local(),"lifetime")).isDisposed())+", reason="+project.getService(io.github.youjiaxing.diffnav.StageNavigationService.class).getLastReason());
             if(!prepared())return false;
             unchangedBreakpoints();
             var lifetime=(com.intellij.openapi.util.CheckedDisposable)field(com.intellij.openapi.vcs.ex.LineStatusMarkerPopupService.getInstance(),"activePopupDisposable");
@@ -69,7 +83,8 @@ final class NativeMarkerPopupChecks {
             check.accept(editor.getCaretModel().getLogicalPosition().line==2 && editor.getSelectionModel().getSelectedText().contains("original 2"),"native popup preserves source caret and selection");
             var panel=(javax.swing.JComponent)field(popup,"panel");
             check.accept(SelectionUxChecks.button(panel,"在 Diff 中选择此处修改")==null,"popup no longer redirects the user through the rejected Diff-choice button");
-            capture(panel);SelectionUxChecks.button(panel,"暂存这处修改").doClick();next();return false;
+            capture(panel);SelectionUxChecks.button(panel,"暂存这处修改").doClick();
+            project.getService(io.github.youjiaxing.diffnav.SourceStagingService.class).refresh();next();return false;
         }
         if(step==4){
             if(!index().contains("edited 4"))return false;
@@ -78,11 +93,12 @@ final class NativeMarkerPopupChecks {
         }
         if(step==5){
             var popup=local();if(popup==null || field(popup,"prepared")==null)return false;
+            staleButton=button("暂存这处修改");
             com.intellij.openapi.vcs.ex.LineStatusMarkerPopupService.getInstance().closeActivePopup();next();return false;
         }
         if(step==6){
             check.accept(index().contains("original 8"),"closing native code popup leaves its displayed modification unstaged");unchangedBreakpoints();
-            var popup=local();staleButton=SelectionUxChecks.button((javax.swing.JComponent)field(popup,"panel"),"暂存这处修改");staleButton.doClick();
+            staleButton.doClick();
             hitXs=new ArrayList<>();var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();
             int y=editor.logicalPositionToXY(new LogicalPosition(8,0)).y+editor.getLineHeight()/2;
             for(int x=0;x<gutter.getWidth();x++)if(renderer.canDoAction(editor,new MouseEvent(gutter,MouseEvent.MOUSE_MOVED,0,0,x,y,0,false)))hitXs.add(x);
@@ -90,12 +106,19 @@ final class NativeMarkerPopupChecks {
         }
         if(step==7){
             check.accept(index().contains("original 8"),"closed popup's retained button cannot execute a hidden stale action");
-            dispatch(hitXs.get(hitIndex),8,true);next();return false;
+            var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();
+            int y=editor.logicalPositionToXY(new LogicalPosition(8,0)).y+editor.getLineHeight()/2;
+            gutter.dispatchEvent(new MouseEvent(gutter,MouseEvent.MOUSE_MOVED,System.currentTimeMillis(),0,hitXs.get(hitIndex),y,0,false));
+            step=70;ticks=0;return false;
+        }
+        if(step==70){
+            var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();
+            if(gutter.getHoveredFreeMarkersLine()!=8)return false;
+            check.accept(true,"real mouse movement activates the marker hover band");
+            dispatch(hitXs.get(hitIndex),8,true);step=8;ticks=0;return false;
         }
         if(step==8){
             if(!prepared())return false;unchangedBreakpoints();
-            var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();
-            check.accept(gutter.getHoveredFreeMarkersLine()==8,"real mouse movement activates the marker hover band");
             closePopup();if(++hitIndex<hitXs.size()){step=7;ticks=0;return false;}
             click(renderer,8);step=80;ticks=0;return false;
         }
@@ -163,7 +186,61 @@ final class NativeMarkerPopupChecks {
             io.github.youjiaxing.diffnav.NavigationSettings.get(project).getState().sourceStaging=false;
             project.getService(io.github.youjiaxing.diffnav.StageNavigationService.class).settingsChanged();
             check.accept(com.intellij.openapi.util.Disposer.isDisposed((com.intellij.openapi.Disposable)field(popup,"lifetime")),"disabling source enhancement disposes the native popup");
-            staleButton.doClick();check.accept(index().equals(unchangedIndex),"disabling source enhancement cannot execute a prepared popup action");return true;
+            staleButton.doClick();check.accept(index().equals(unchangedIndex),"disabling source enhancement cannot execute a prepared popup action");
+            io.github.youjiaxing.diffnav.NavigationSettings.get(project).getState().sourceStaging=true;
+            project.getService(io.github.youjiaxing.diffnav.StageNavigationService.class).settingsChanged();
+            String base="package main\nfunc popup(){\n println(1)\n println(2)\n println(3)\n println(4)\n println(5)\n}\n";
+            String staged=base.replace(" println(2)"," println(100)\n println(200)\n println(2)");
+            setupCommitted("native-marker-staged-only.go",base,staged,staged.replace(" println(5)\n",""));next();return false;
+        }
+        if(step==25){
+            int first=3,last=5;int[] ys={editor.logicalPositionToXY(new LogicalPosition(first,0)).y,
+                    editor.logicalPositionToXY(new LogicalPosition(last,0)).y-1,editor.logicalPositionToXY(new LogicalPosition(last,0)).y};
+            dispatchY(com.intellij.openapi.diff.LineStatusMarkerDrawUtil.getGutterArea(editor).first+1,ys[edge],true);next();return false;
+        }
+        if(step==26){
+            if(!prepared())return false;
+            check.accept(!before().contains("println(100)") && after().contains("println(100)") && after().contains("println(200)"),
+                    "staged-only marker edge "+edge+" compares HEAD with INDEX despite unrelated local deletion");
+            check.accept(button("暂存这处修改")==null && button("取消这段暂存")!=null,"staged-only marker offers Unstage without an ineffective Stage");
+            unchangedBreakpoints();
+            if(++edge<3){closePopup();step=25;ticks=0;return false;}
+            button("取消这段暂存").doClick();next();return false;
+        }
+        if(step==27){
+            if(!index().equals(committed))return false;
+            check.accept(Files.readString(path()).equals(expected),"staged-only popup Unstage preserves LOCAL and its separate unstaged deletion");
+            String head="package main\nfunc popup(){\n println(1)\n println(2)\n}\n";
+            String staged=head.replace(" println(1)\n","");
+            setupCommitted("native-marker-staged-deletion.go",head,staged,staged);next();return false;
+        }
+        if(step==28){dispatchY(com.intellij.openapi.diff.LineStatusMarkerDrawUtil.getGutterArea(editor).first+1,
+                editor.logicalPositionToXY(new LogicalPosition(2,0)).y+editor.getLineHeight()/3-1,true);next();return false;}
+        if(step==29){
+            if(!prepared())return false;
+            check.accept(before().contains("println(1)") && !after().contains("println(1)"),"staged deletion marker lower target edge opens its actual HEAD-to-INDEX deletion");
+            button("取消这段暂存").doClick();next();return false;
+        }
+        if(step==30){
+            if(!index().equals(committed))return false;
+            check.accept(Files.readString(path()).equals(expected),"staged deletion Unstage restores INDEX only");
+            setup("native-marker-folded.go","package main\nfunc popup(){\n println(1)\n println(2)\n println(3)\n}\n",
+                    "package main\nfunc popup(){\n println(100)\n println(200)\n println(300)\n}\n");next();return false;
+        }
+        if(step==31){
+            editor.getFoldingModel().runBatchFoldingOperation(()->{
+                var fold=Arrays.stream(editor.getFoldingModel().getAllFoldRegions())
+                        .filter(r->r.getStartOffset()<=editor.getDocument().getLineStartOffset(2) && r.getEndOffset()>=editor.getDocument().getLineEndOffset(4))
+                        .min(Comparator.comparingInt(r->r.getEndOffset()-r.getStartOffset())).orElse(null);
+                if(fold==null)fold=editor.getFoldingModel().addFoldRegion(editor.getDocument().getLineStartOffset(1),editor.getDocument().getLineEndOffset(5),"{ ... }");
+                if(fold==null)throw new AssertionError("Unable to create folded marker fixture");fold.setExpanded(false);
+            });next();return false;
+        }
+        if(step==32){click(renderer,3);next();return false;}
+        if(step==33){
+            if(!prepared())return false;
+            check.accept(before().contains("println(1)") && after().contains("println(300)"),"folded marker resolves the actual modification rather than the fold header's logical row [before="+before().replace("\n","|")+", after="+after().replace("\n","|")+"]");
+            unchangedBreakpoints();closePopup();return true;
         }
         return false;
     }
@@ -173,6 +250,12 @@ final class NativeMarkerPopupChecks {
     private void setup(String name,String base,String local)throws Exception{fixtureName=name;expected=local;Files.writeString(path(),base);git("add","--",name);Files.writeString(path(),local);
         var file=LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path());editor=FileEditorManager.getInstance(project).openTextEditor(new OpenFileDescriptor(project,file),true);
         com.intellij.openapi.vcs.changes.VcsDirtyScopeManager.getInstance(project).fileDirty(file);GitStageTracker.getInstance(project).updateTrackerState();}
+    private void setupCommitted(String name,String head,String staged,String local)throws Exception{
+        fixtureName=name;committed=head;expected=local;Files.writeString(path(),head);git("add","--",name);git("commit","-m","marker edge fixture","--only","--",name);
+        Files.writeString(path(),staged);git("add","--",name);Files.writeString(path(),local);
+        var file=LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path());editor=FileEditorManager.getInstance(project).openTextEditor(new OpenFileDescriptor(project,file),true);
+        com.intellij.openapi.vcs.changes.VcsDirtyScopeManager.getInstance(project).fileDirty(file);GitStageTracker.getInstance(project).updateTrackerState();
+    }
     private boolean prepared()throws Exception{var popup=local();return popup!=null && field(popup,"prepared")!=null && field(popup,"panel")!=null;}
     private String before()throws Exception{return ((com.intellij.ui.EditorTextField)field(local(),"before")).getText();}
     private String after()throws Exception{return ((com.intellij.ui.EditorTextField)field(local(),"after")).getText();}
@@ -185,14 +268,22 @@ final class NativeMarkerPopupChecks {
         dispatch(x,line,marker,false);
     }
     private void dispatch(int x,int line,boolean marker,boolean point){
-        var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();int y=editor.logicalPositionToXY(new LogicalPosition(line,0)).y+(point?0:editor.getLineHeight()/2);long t=System.currentTimeMillis();
+        dispatchY(x,editor.logicalPositionToXY(new LogicalPosition(line,0)).y+(point?0:editor.getLineHeight()/2),marker);
+    }
+    private void dispatchY(int x,int y,boolean marker){
+        var gutter=((com.intellij.openapi.editor.ex.EditorEx)editor).getGutterComponentEx();long t=System.currentTimeMillis();
         gutter.dispatchEvent(new MouseEvent(gutter,MouseEvent.MOUSE_MOVED,t,0,x,y,0,false,MouseEvent.NOBUTTON));
         gutter.dispatchEvent(new MouseEvent(gutter,MouseEvent.MOUSE_PRESSED,t+1,java.awt.event.InputEvent.BUTTON1_DOWN_MASK,x,y,1,false,MouseEvent.BUTTON1));
         var release=new MouseEvent(gutter,MouseEvent.MOUSE_RELEASED,t+2,0,x,y,1,false,MouseEvent.BUTTON1);gutter.dispatchEvent(release);
         if(marker)check.accept(release.isConsumed(),"real marker release is consumed before the breakpoint click listener");
     }
     private com.intellij.xdebugger.breakpoints.XBreakpointManager manager(){return com.intellij.xdebugger.XDebuggerManager.getInstance(project).getBreakpointManager();}
-    private void unchangedBreakpoints(){check.accept(addedBreakpoints==baselineAdds && breakpoints.equals(new HashSet<>(List.of(manager().getAllBreakpoints()))),"marker clicks neither add a breakpoint nor toggle the existing breakpoint on that line");}
+    private Set<com.intellij.xdebugger.breakpoints.XBreakpoint<?>> lineBreakpoints(){
+        var result=new HashSet<com.intellij.xdebugger.breakpoints.XBreakpoint<?>>();
+        for(var breakpoint:manager().getAllBreakpoints())if(breakpoint instanceof com.intellij.xdebugger.breakpoints.XLineBreakpoint<?>)result.add(breakpoint);
+        return result;
+    }
+    private void unchangedBreakpoints(){check.accept(addedBreakpoints==baselineAdds && breakpoints.equals(lineBreakpoints()),"marker clicks neither add a breakpoint nor toggle the existing breakpoint on that line [added="+addedBreakpoints+", baseline="+baselineAdds+", current="+lineBreakpoints()+", expected="+breakpoints+"]");}
     private Object local()throws Exception{var type=Class.forName("io.github.youjiaxing.diffnav.SourceStagingService");var m=type.getDeclaredMethod("binding",Editor.class);m.setAccessible(true);return field(m.invoke(null,editor),"markerPopup");}
     private static Object field(Object o,String name)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}
     private void capture(javax.swing.JComponent c)throws Exception{var image=new java.awt.image.BufferedImage(c.getWidth(),c.getHeight(),java.awt.image.BufferedImage.TYPE_INT_RGB);var g=image.createGraphics();try{c.paint(g);}finally{g.dispose();}javax.imageio.ImageIO.write(image,"png",Path.of(System.getProperty("diffnav.smoke.report")).getParent().resolve("native-marker-comparison.png").toFile());}

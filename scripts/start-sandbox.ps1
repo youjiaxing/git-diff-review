@@ -7,8 +7,11 @@ param(
     [switch]$SourceOnly,
     [switch]$MarkerOnly,
     [switch]$HorizontalOnly,
+    [switch]$HistoryOnly,
+    [switch]$WindowOnly,
     [switch]$StateOnly,
     [switch]$ReplacementOnly,
+    [switch]$MethodOnly,
     [switch]$MarkerPopupOnly,
     [switch]$NativePopupOnly,
     [ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$SandboxName = 'sandbox'
@@ -47,7 +50,7 @@ $testClasses = Join-Path $sandbox 'smoke-classes'
 $sources = @(Get-ChildItem -LiteralPath "$root\src\smoke\java" -Filter '*.java' -Recurse | ForEach-Object FullName)
 & "$JdkPath\bin\javac.exe" -encoding UTF-8 -cp $cp -d $testClasses @sources
 if ($LASTEXITCODE -ne 0) { throw 'Sandbox test compilation failed.' }
-& "$JdkPath\bin\jar.exe" --create --file "$testLib\diffnav-smoke.jar" -C $testClasses . -C "$root\src\smoke\resources" .
+& "$JdkPath\bin\jar.exe" --create --file "$testLib\diffnav-smoke.jar" -C $testClasses . -C "$root\src\smoke\resources" . -C "$root\src\test\resources" .
 if ($LASTEXITCODE -ne 0) { throw 'Sandbox test packaging failed.' }
 Set-Content -LiteralPath "$options\git.xml" -Encoding utf8 -Value '<application><component name="Git.Application.Settings"><option name="STAGING_AREA_ENABLED" value="true"/></component></application>'
 Set-Content -LiteralPath "$options\vcs.xml" -Encoding utf8 -Value '<application><component name="VcsEditorTab.Settings"><option name="openInNewWindow" value="false"/></component></application>'
@@ -140,9 +143,12 @@ $sandboxOptions = @(
 if ($SourceOnly) { $sandboxOptions += '-Ddiffnav.smoke.sourceOnly=true' }
 if ($MarkerOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.markerOnly=true') }
 if ($HorizontalOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.horizontalOnly=true') }
+if ($HistoryOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.historyOnly=true') }
+if ($WindowOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.windowOnly=true') }
 if ($NativePopupOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.nativePopupOnly=true') }
 if ($MarkerPopupOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.markerPopupOnly=true') }
 if ($ReplacementOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.replacementOnly=true') }
+if ($MethodOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.methodOnly=true') }
 if ($StateOnly) { $sandboxOptions += @('-Ddiffnav.smoke.sourceOnly=true', '-Ddiffnav.smoke.stateOnly=true') }
 Set-Content -LiteralPath $vmOptions -Encoding utf8 -Value ($originalOptions + $sandboxOptions)
 $previous = $env:GOLAND_VM_OPTIONS

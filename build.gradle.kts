@@ -60,7 +60,12 @@ val verifyGitIndex by tasks.registering(JavaExec::class) {
     classpath = files(sourceSets.test.get().output, sourceSets.main.get().output, sourceSets.test.get().compileClasspath)
     mainClass = "io.github.youjiaxing.diffnav.GitIndexTransactionTest"
 }
-val verificationTasks = listOf(verifyNavigation, verifySelectedLines, verifySelectedReplacement, verifyGitIndex)
+val verifySelectedMethod by tasks.registering(JavaExec::class) {
+    dependsOn(tasks.testClasses)
+    classpath = files(sourceSets.test.get().output, sourceSets.main.get().output, sourceSets.test.get().compileClasspath)
+    mainClass = "io.github.youjiaxing.diffnav.SelectedMethodTest"
+}
+val verificationTasks = listOf(verifyNavigation, verifySelectedLines, verifySelectedReplacement, verifySelectedMethod, verifyGitIndex)
 // The regression sources are executable main classes rather than JUnit tests.
 // Keep the standard entry point useful without making Gradle's JUnit scanner
 // report a false failure for a source set with no discovered test methods.

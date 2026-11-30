@@ -58,6 +58,7 @@ public final class StageNavigationService implements Disposable {
     private ReviewSession active;
     private Pending pending;
     private Disposable operation;
+    private Disposable sourceRestore;
     private boolean openingEditor;
     private String lastReason = "尚未开始审阅";
 
@@ -95,10 +96,22 @@ public final class StageNavigationService implements Disposable {
                 });
     }
 
+    static void runNavigation(Project project, Runnable task) {
+        // EditorChange nests in this command; exclusion outside it is reset at commandStarted.
+        com.intellij.openapi.command.CommandProcessor.getInstance().executeCommand(project, () -> {
+            IdeDocumentHistory.getInstance(project).reallyExcludeCurrentCommandAsNavigation();
+            task.run();
+        }, "Diff review navigation", null);
+    }
+
     public boolean isEnabled() { return NavigationSettings.get(project).getState().enabled; }
     boolean isNavigating(git4idea.index.ui.GitStageTree tree) {
         return pending != null && pending.session.stage.getStageTree() == tree
                 || project.getService(SourceCompareService.class).isPending();
+    }
+    boolean recordsExplicitComparison(GitStageDiffRequestProcessor stage) {
+        return stage != null && sessions.containsKey(stage)
+                || NavigationSettings.get(project).getState().autoStart && (stage == null || !paused.containsKey(stage));
     }
     void beforeExplicitComparison(git4idea.index.ui.GitStageTree tree) {
         cancelPending();
@@ -106,17 +119,24 @@ public final class StageNavigationService implements Disposable {
             review.parked.close(); review.parked = null;
         }
     }
-    void explicitComparisonOpened(GitStageDiffRequestProcessor stage, VirtualFile source, NavigationPosition position) {
+    void explicitComparisonOpened(GitStageDiffRequestProcessor stage, VirtualFile source, NavigationPosition position, NavigationViewport viewport) {
         ReviewSession review = sessions.get(stage);
         if (review == null && NavigationSettings.get(project).getState().autoStart && !paused.containsKey(stage)) review = createSession(stage);
         if (review == null) return;
         Location arrived = snapshotDiff(stage);
         if (arrived == null) return;
         arrived.intent = ViewIntent.MANUAL_DIFF;
+        arrived.nativeBackFirst = false;
         Location current = review.history.current();
-        // Keep an existing review path, even when the explicit source command starts elsewhere.
-        Location from = current == null ? new Location(source, null, Side.RIGHT, position.copy()) : current.copy();
+        Location from = new Location(source, null, Side.RIGHT, position.copy(), ViewIntent.SOURCE);
+        from.rightViewport = viewport.copy();
+        from.nativeBackFirst = nativeHistoryChanged(review)
+                || current != null && current.kind == null && current.file.equals(source) && current.nativeBackFirst;
+        // Preserve the prior review path, but include the actual source departure as its own stop.
+        if (current != null && (current.kind != null || !current.file.equals(source)))
+            review.history.record(current.copy(), from.copy());
         review.history.record(from, arrived);
+        checkpointNativeHistory(review);
         active = review;
         reason("已从源码进入 INDEX ↔ 本地提交预览");
     }
@@ -147,7 +167,7 @@ public final class StageNavigationService implements Disposable {
             reason("原预览版本已不存在，返回原文件源码");
             openSource(review, from, to, false, commit);
         } else {
-            if (to.kind != kind(wrapper)) to.side = Side.RIGHT;
+            if (to.kind != kind(wrapper)) { to.side = Side.RIGHT; to.clearViewports(); }
             to.kind = kind(wrapper);
             start(review, wrapper, from, to, false, commit, true);
         }
@@ -198,7 +218,8 @@ public final class StageNavigationService implements Disposable {
         reason("本次打开普通源码，审阅会话保留");
         Location to = from.copy();
         to.intent = ViewIntent.SOURCE;
-        openSource(review, from, to, true, review.history::record);
+        to.nativeBackFirst = false;
+        openSource(review, from, to, true, (departed, arrived) -> record(review, departed, arrived));
     }
 
     static GitStageDiffRequestProcessor processor(DataContext context) {
@@ -241,7 +262,7 @@ public final class StageNavigationService implements Disposable {
         IdeDocumentHistory.getInstance(project).reallyExcludeCurrentCommandAsNavigation();
         var scope = NavigationSettings.get(project).getState().targetScope;
         Wrapper target = findTarget(review.stage, file, null, scope);
-        BiConsumer<Location, Location> commit = review.history::record;
+        BiConsumer<Location, Location> commit = (departed, arrived) -> record(review, departed, arrived);
         if (target == null) {
             reason(scope == NavigationSettings.TargetScope.STAGED_ONLY ? "目标没有可用的已暂存 Diff，打开源码" : "目标没有可用的未暂存 Diff，打开源码");
             return openSource(review, from, to, flags.getRequestFocus(), commit);
@@ -275,6 +296,7 @@ public final class StageNavigationService implements Disposable {
         if (preview == null) return null;
         var review = new ReviewSession(stage, preview, FileEditorManagerEx.getInstanceEx(project).getCurrentWindow());
         sessions.put(stage, review);
+        checkpointNativeHistory(review);
         active = review;
         updateStatus();
         return review;
@@ -303,16 +325,28 @@ public final class StageNavigationService implements Disposable {
         Pending expected = pending;
         operation = Disposer.newDisposable("Diff review navigation");
         Disposer.register(this, operation);
+        com.intellij.ide.IdeEventQueue.getInstance().addDispatcher(event -> {
+            if (pending != expected) return false;
+            if (event instanceof java.awt.event.KeyEvent key && key.getID() == java.awt.event.KeyEvent.KEY_PRESSED
+                    || event instanceof java.awt.event.MouseEvent mouse && (mouse.getID() == java.awt.event.MouseEvent.MOUSE_PRESSED
+                    || mouse.getID() == java.awt.event.MouseEvent.MOUSE_WHEEL)) interruptViewportRestore();
+            return false;
+        }, operation);
         session.stage.getContext().putUserData(OWNER, this);
         session.stage.addListener((com.intellij.diff.impl.DiffRequestProcessorListener) () -> {
-            if (session.stage.getActiveViewer() instanceof DiffViewerBase viewer && !viewer.hasPendingRediff()) finish(viewer);
+            if (session.stage.getActiveViewer() instanceof DiffViewerBase viewer) {
+                watchNavigationViewer(viewer);
+                if (!viewer.hasPendingRediff()) finish(viewer);
+            }
         }, operation);
+        if (session.stage.getActiveViewer() instanceof DiffViewerBase viewer) watchNavigationViewer(viewer);
         session.stage.getStageTree().addSelectionListener(() -> {
             if (pending == expected && !selectionContainsTarget(expected)) cancelPending();
         }, operation);
         var timeout = new com.intellij.util.Alarm(com.intellij.util.Alarm.ThreadToUse.SWING_THREAD, operation);
         timeout.addRequest(() -> {
             if (pending == expected) {
+                expected.expired = true;
                 if (session.stage.getActiveViewer() instanceof DiffViewerBase viewer) finish(viewer);
                 if (pending != expected) return;
                 if (selected(session) && selectionContainsTarget(expected)) fallback(expected, "Diff 加载超时，打开源码");
@@ -320,13 +354,15 @@ public final class StageNavigationService implements Disposable {
             }
         }, 5000);
         // A hidden preview postpones applying its request; select its existing tab before loading.
-        openingEditor = true;
-        try {
-            var window = session.window.get();
-            if (window != null) window.setSelectedComposite(session.preview, focus);
-        } finally { openingEditor = false; }
-        GitStageDiffPreviewHandler.INSTANCE.selectChange(session.stage.getStageTree(), target);
-        session.stage.setCurrentChange(target);
+        runNavigation(project, () -> {
+            openingEditor = true;
+            try {
+                var window = session.window.get();
+                if (window != null) window.setSelectedComposite(session.preview, focus);
+                GitStageDiffPreviewHandler.INSTANCE.selectChange(session.stage.getStageTree(), target);
+                session.stage.setCurrentChange(target);
+            } finally { openingEditor = false; }
+        });
         if (sameChange && session.stage.getActiveViewer() instanceof DiffViewerBase viewer && !viewer.hasPendingRediff()) finish(viewer);
         return true;
     }
@@ -338,39 +374,95 @@ public final class StageNavigationService implements Disposable {
         }
         StageNavigationService owner = context.getUserData(OWNER);
         if (owner == null || !(viewer instanceof DiffViewerBase base)) return;
-        base.addListener(new DiffViewerListener() {
+        owner.watchNavigationViewer(base);
+    }
+
+    private void watchNavigationViewer(DiffViewerBase base) {
+        Pending expected = pending;
+        if (expected == null || operation == null || !expected.watched.add(base)) return;
+        var listener = new DiffViewerListener() {
             @Override protected void onAfterRediff() {
-                ApplicationManager.getApplication().invokeLater(() -> owner.finish(base), ModalityState.nonModal());
+                ApplicationManager.getApplication().invokeLater(() -> {
+                    if (pending == expected) finish(base);
+                }, ModalityState.nonModal());
             }
-        });
+        };
+        base.addListener(listener);
+        Disposer.register(operation, () -> { if (!base.isDisposed()) base.removeListener(listener); });
     }
 
     private void finish(DiffViewerBase viewer) {
+        runNavigation(project, () -> finishNavigation(viewer));
+    }
+
+    private void finishNavigation(DiffViewerBase viewer) {
         Pending p = pending;
         if (p == null || p.session.stage.isDisposed() || viewer.isDisposed() || p.session.stage.getActiveViewer() != viewer
                 || !Objects.equals(p.session.stage.getCurrentChange(), p.wrapper) || !matchesActiveRequest(p.session.stage)) return;
         StageDiffView view = StageDiffView.current(p.session.stage);
+        if (p.interrupted && view != null) {
+            Location arrived = snapshotDiff(p.session.stage);
+            if (arrived == null) return;
+            arrived.intent = p.to.intent;
+            arrived.nativeBackFirst = p.to.nativeBackFirst;
+            complete(p, arrived);
+            return;
+        }
         Editor editor = view == null ? null : view.editor(p.to.side);
         if (editor == null) { fallback(p, "目标视图没有对应版本，打开源码"); return; }
         int offset = p.to.position.resolve(editor.getDocument());
         if (offset < 0) { fallback(p, "目标版本或位置已变化，安全回退到源码"); return; }
-        view.scrollToLine(p.to.side, editor.getDocument().getLineNumber(offset));
-        editor.getCaretModel().moveToOffset(offset);
-        DiffUtil.scrollToCaret(editor, false);
+        boolean first = !p.positioned;
+        if (first) {
+            view.scrollToLine(p.to.side, editor.getDocument().getLineNumber(offset));
+            editor.getCaretModel().moveToOffset(offset);
+            DiffUtil.scrollToCaret(editor, false);
+            view.setSide(p.to.side);
+            p.positioned = true;
+        }
         boolean focus = focusAllowed(p);
-        openingEditor = true;
-        try {
-            var window = p.session.window.get();
-            if (window != null) window.setSelectedComposite(p.session.preview, focus);
-            if (focus) IdeFocusManager.getInstance(project).requestFocus(editor.getContentComponent(), true);
-        } finally { openingEditor = false; }
-        if (!p.passiveRestore) view.showLineStart();
+        if (first) {
+            openingEditor = true;
+            try {
+                var window = p.session.window.get();
+                if (window != null) window.setSelectedComposite(p.session.preview, focus);
+                if (focus) IdeFocusManager.getInstance(project).requestFocus(editor.getContentComponent(), true);
+            } finally { openingEditor = false; }
+        }
+        if (p.passiveRestore && (p.to.leftViewport != null || p.to.rightViewport != null)) {
+            boolean stable = view.restoreViewport(p.to.leftViewport, p.to.rightViewport);
+            p.stable = stable ? p.stable + 1 : 0;
+            if (p.stable < 2 && !p.expired) {
+                if (!p.queued) {
+                    p.queued = true;
+                    new com.intellij.util.Alarm(com.intellij.util.Alarm.ThreadToUse.SWING_THREAD, operation).addRequest(() -> {
+                        p.queued = false;
+                        if (pending == p) finish(viewer);
+                    }, 50, ModalityState.nonModal());
+                }
+                return;
+            }
+        } else if (!p.passiveRestore) view.showLineStart();
         Location arrived = new Location(p.to.file, kind(p.wrapper), p.to.side, NavigationPosition.capture(editor.getDocument(), offset), p.to.intent);
+        arrived.nativeBackFirst = p.to.nativeBackFirst;
+        arrived.captureViewports(view);
+        complete(p, arrived);
+    }
+
+    private void complete(Pending p, Location arrived) {
         detachPending();
         p.to.close();
         p.commit.accept(p.from, arrived);
         active = p.session;
         reason(kind(p.wrapper) == NodeKind.STAGED ? "已进入 HEAD ↔ INDEX" : kind(p.wrapper) == NodeKind.UNTRACKED ? "已进入空版本 ↔ 本地新增文件" : "已进入 INDEX ↔ 本地");
+    }
+
+    private void interruptViewportRestore() {
+        Pending p = pending;
+        if (p == null) return;
+        // Stop moving the view, but still commit the target already displayed when rediff is ready.
+        p.interrupted = true;
+        if (p.session.stage.getActiveViewer() instanceof DiffViewerBase viewer) finish(viewer);
     }
 
     private boolean focusAllowed(Pending p) {
@@ -393,19 +485,59 @@ public final class StageNavigationService implements Disposable {
         var document = FileDocumentManager.getInstance().getDocument(to.file);
         int offset = document == null ? -1 : to.position.resolve(document);
         openingEditor = true;
-        Editor editor;
+        Editor[] opened = new Editor[1];
         try {
             var descriptor = offset < 0 ? new OpenFileDescriptor(project, to.file) : new OpenFileDescriptor(project, to.file, offset);
-            editor = FileEditorManager.getInstance(project).openTextEditor(descriptor.setUseCurrentWindow(true), focus);
+            runNavigation(project, () -> opened[0] = FileEditorManager.getInstance(project).openTextEditor(descriptor.setUseCurrentWindow(true), focus));
         } finally { openingEditor = false; }
-        to.close();
-        if (editor == null) { from.close(); return false; }
+        Editor editor = opened[0];
+        if (editor == null) { from.close(); to.close(); return false; }
+        NavigationViewport viewport = to.side == Side.LEFT ? to.leftViewport : to.rightViewport;
+        if (offset >= 0 && viewport != null) restoreSourceViewport(editor, viewport.copy());
         Location arrived = new Location(to.file, null, Side.RIGHT, NavigationPosition.capture(editor.getDocument(), editor.getCaretModel().getOffset()), to.intent);
+        arrived.nativeBackFirst = to.nativeBackFirst;
+        if (offset >= 0 && viewport != null) arrived.rightViewport = viewport.copy();
+        else arrived.rightViewport = new NavigationViewport(editor);
+        to.close();
         commit.accept(from, arrived);
         active = review;
         if (offset < 0) reason("无法确认目标位置，已打开源码文件而未使用旧坐标");
         else updateStatus();
         return true;
+    }
+
+    void cancelSourceRestore() {
+        if (sourceRestore != null) { Disposer.dispose(sourceRestore); sourceRestore = null; }
+    }
+
+    private void restoreSourceViewport(Editor editor, NavigationViewport viewport) {
+        cancelSourceRestore();
+        Disposable lifetime = Disposer.newDisposable("Review source viewport");
+        sourceRestore = lifetime;
+        Disposer.register(this, lifetime);
+        Disposer.register(lifetime, viewport::close);
+        var alarm = new com.intellij.util.Alarm(com.intellij.util.Alarm.ThreadToUse.SWING_THREAD, lifetime);
+        long stamp = editor.getDocument().getModificationStamp();
+        var window = FileEditorManagerEx.getInstanceEx(project).getCurrentWindow();
+        com.intellij.ide.IdeEventQueue.getInstance().addDispatcher(event -> {
+            if (event instanceof java.awt.event.KeyEvent key && key.getID() == java.awt.event.KeyEvent.KEY_PRESSED
+                    || event instanceof java.awt.event.MouseEvent mouse && (mouse.getID() == java.awt.event.MouseEvent.MOUSE_PRESSED
+                    || mouse.getID() == java.awt.event.MouseEvent.MOUSE_WHEEL)) cancelSourceRestore();
+            return false;
+        }, lifetime);
+        Runnable restore = new Runnable() {
+            int attempts, stable;
+            @Override public void run() {
+                if (sourceRestore != lifetime) return;
+                if (project.isDisposed() || editor.isDisposed() || editor.getDocument().getModificationStamp() != stamp
+                        || FileEditorManagerEx.getInstanceEx(project).getCurrentWindow() != window
+                        || FileEditorManager.getInstance(project).getSelectedTextEditor() != editor) { cancelSourceRestore(); return; }
+                stable = viewport.restore(editor) ? stable + 1 : 0;
+                if (stable >= 2 && !SourceStagingService.headerPending(editor) || ++attempts >= 100) cancelSourceRestore();
+                else alarm.addRequest(this, 50, ModalityState.nonModal());
+            }
+        };
+        restore.run();
     }
 
     boolean canTravel(DataContext context, int direction) {
@@ -431,7 +563,10 @@ public final class StageNavigationService implements Disposable {
         if (saved == null) { from.close(); reason("已跳过不存在的历史文件"); return false; }
         Location to = saved.copy();
         IdeDocumentHistory.getInstance(project).reallyExcludeCurrentCommandAsNavigation();
-        BiConsumer<Location, Location> commit = (departed, arrived) -> review.history.commitTravel(direction, departed, arrived);
+        BiConsumer<Location, Location> commit = (departed, arrived) -> {
+            review.history.commitTravel(direction, departed, arrived);
+            checkpointNativeHistory(review);
+        };
         var options = NavigationSettings.get(project).getState();
         boolean unstagedOnly = options.targetScope == NavigationSettings.TargetScope.FOLLOW_TARGET;
         if (to.intent == ViewIntent.SOURCE || !unstagedOnly && to.kind == null) return openSource(review, from, to, true, commit);
@@ -453,14 +588,55 @@ public final class StageNavigationService implements Disposable {
             reason("历史文件已无可用 Diff，打开源码并保留审阅路径");
             return openSource(review, from, to, true, commit);
         }
-        if (to.kind != kind(target)) to.side = Side.RIGHT;
+        if (to.kind != kind(target)) {
+            to.side = Side.RIGHT;
+            to.clearViewports();
+        }
         to.kind = kind(target);
-        return start(review, target, from, to, true, commit);
+        return start(review, target, from, to, true, commit, true);
     }
 
     boolean prepareTravel(DataContext context, int direction) {
         cancelPending();
+        ReviewSession review = session(context, false);
+        if (review != null) {
+            // A later native tab/source transition takes precedence over the older review chain.
+            // Custom Review Back/Forward still explicitly address that chain via travel().
+            if (nativeHistoryChanged(review) || direction < 0 && review.history.current() != null && review.history.current().nativeBackFirst) return false;
+        }
         return canTravel(context, direction);
+    }
+
+    private void record(ReviewSession review, Location from, Location to) {
+        from.nativeBackFirst |= nativeHistoryChanged(review);
+        review.history.record(from, to);
+        checkpointNativeHistory(review);
+    }
+
+    private boolean nativeHistoryChanged(ReviewSession review) {
+        var nativeHistory = (com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl) IdeDocumentHistory.getInstance(project);
+        return !sameNativePlaces(review.nativeBack, nativeHistory.getBackPlaces()) || !sameNativePlaces(review.nativeForward, nativeHistory.getForwardPlaces());
+    }
+
+    private static boolean sameNativePlaces(java.util.List<com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl.PlaceInfo> saved,
+                                           java.util.List<com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl.PlaceInfo> actual) {
+        if (saved.size() != actual.size()) return false;
+        for (int i = 0; i < saved.size(); i++) {
+            var before = saved.get(i); var now = actual.get(i);
+            if (before == now) continue;
+            // Native Back/Forward recreates PlaceInfo. Compare exact state, not object identity
+            // or the SDK's merge predicate, which may merge nearby but distinct source positions.
+            if (!before.getFile().equals(now.getFile()) || before.getWindow() != now.getWindow()
+                    || !Objects.equals(before.getEditorTypeId(), now.getEditorTypeId())
+                    || !Objects.equals(before.getNavigationState(), now.getNavigationState())) return false;
+        }
+        return true;
+    }
+
+    private void checkpointNativeHistory(ReviewSession review) {
+        var nativeHistory = (com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl) IdeDocumentHistory.getInstance(project);
+        review.nativeBack = java.util.List.copyOf(nativeHistory.getBackPlaces());
+        review.nativeForward = java.util.List.copyOf(nativeHistory.getForwardPlaces());
     }
 
     private Location snapshot(ReviewSession review, DataContext context) {
@@ -469,8 +645,11 @@ public final class StageNavigationService implements Disposable {
         VirtualFile file = editor == null ? null : FileDocumentManager.getInstance().getFile(editor.getDocument());
         Location current = review.history.current();
         ViewIntent intent = current != null && current.kind == null && current.file.equals(file) ? current.intent : ViewIntent.REVIEW;
-        return file == null || !file.isInLocalFileSystem() ? null
-                : new Location(file, null, Side.RIGHT, NavigationPosition.capture(editor.getDocument(), editor.getCaretModel().getOffset()), intent);
+        if (file == null || !file.isInLocalFileSystem()) return null;
+        Location location = new Location(file, null, Side.RIGHT, NavigationPosition.capture(editor.getDocument(), editor.getCaretModel().getOffset()), intent);
+        location.nativeBackFirst = current != null && current.kind == null && current.file.equals(file) && current.nativeBackFirst;
+        location.rightViewport = new NavigationViewport(editor);
+        return location;
     }
 
     private Location snapshotDiff(GitStageDiffRequestProcessor stage) {
@@ -484,8 +663,11 @@ public final class StageNavigationService implements Disposable {
         Location current = review == null ? null : review.history.current();
         ViewIntent intent = current != null && current.file.equals(file) && current.kind == node.getKind()
                 ? current.intent : ViewIntent.MANUAL_DIFF;
-        return new Location(file, node.getKind(), view.side(editor),
+        Location location = new Location(file, node.getKind(), view.side(editor),
                 NavigationPosition.capture(editor.getDocument(), editor.getCaretModel().getOffset()), intent);
+        location.nativeBackFirst = current != null && current.file.equals(file) && current.kind == node.getKind() && current.nativeBackFirst;
+        location.captureViewports(view);
+        return location;
     }
 
     private static Wrapper findTarget(GitStageDiffRequestProcessor stage, VirtualFile file, NodeKind required, NavigationSettings.TargetScope scope) {
@@ -546,6 +728,7 @@ public final class StageNavigationService implements Disposable {
         if (operation != null) { Disposer.dispose(operation); operation = null; }
     }
     private void cancelPending() {
+        cancelSourceRestore();
         Pending abandoned = pending;
         detachPending();
         if (abandoned != null) { abandoned.from.close(); abandoned.to.close(); }
@@ -564,6 +747,7 @@ public final class StageNavigationService implements Disposable {
         final WeakReference<EditorWindow> window;
         final ReviewHistory<Location> history = new ReviewHistory<>(100, Location::samePlace, Location::close);
         Location parked;
+        java.util.List<com.intellij.openapi.fileEditor.impl.IdeDocumentHistoryImpl.PlaceInfo> nativeBack = java.util.List.of(), nativeForward = java.util.List.of();
         ReviewSession(GitStageDiffRequestProcessor stage, VirtualFile preview, EditorWindow window) {
             this.stage = stage; this.preview = preview; this.window = new WeakReference<>(window);
         }
@@ -576,6 +760,8 @@ public final class StageNavigationService implements Disposable {
         Side side;
         final NavigationPosition position;
         ViewIntent intent;
+        boolean nativeBackFirst;
+        NavigationViewport leftViewport, rightViewport;
         Location(VirtualFile file, NodeKind kind, Side side, NavigationPosition position) {
             this(file, kind, side, position, ViewIntent.REVIEW);
         }
@@ -583,8 +769,25 @@ public final class StageNavigationService implements Disposable {
             this.file = file; this.kind = kind; this.side = side; this.position = position; this.intent = intent;
         }
         boolean samePlace(Location other) { return file.equals(other.file); }
-        Location copy() { return new Location(file, kind, side, position.copy(), intent); }
-        @Override public void close() { position.close(); }
+        void captureViewports(StageDiffView view) {
+            if (view.editor(Side.LEFT) != null) leftViewport = new NavigationViewport(view.editor(Side.LEFT));
+            rightViewport = new NavigationViewport(view.editor(Side.RIGHT));
+        }
+        void clearViewports() {
+            if (leftViewport != null) { leftViewport.close(); leftViewport = null; }
+            if (rightViewport != null) { rightViewport.close(); rightViewport = null; }
+        }
+        Location copy() {
+            Location copy = new Location(file, kind, side, position.copy(), intent);
+            copy.nativeBackFirst = nativeBackFirst;
+            if (leftViewport != null) copy.leftViewport = leftViewport.copy();
+            if (rightViewport != null) copy.rightViewport = rightViewport.copy();
+            return copy;
+        }
+        @Override public void close() {
+            position.close();
+            clearViewports();
+        }
     }
     private static final class Pending {
         final ReviewSession session;
@@ -595,6 +798,9 @@ public final class StageNavigationService implements Disposable {
         final WeakReference<Component> focusOwner;
         final BiConsumer<Location, Location> commit;
         boolean passiveRestore;
+        boolean positioned, queued, expired, interrupted;
+        int stable;
+        final java.util.Set<DiffViewerBase> watched = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
         Pending(ReviewSession session, Wrapper wrapper, Location from, Location to, boolean focus, Component focusOwner, BiConsumer<Location, Location> commit) {
             this.session = session; this.wrapper = wrapper; this.from = from; this.to = to;
             this.focus = focus; this.focusOwner = new WeakReference<>(focusOwner); this.commit = commit;

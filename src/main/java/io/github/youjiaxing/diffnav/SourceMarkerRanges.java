@@ -77,7 +77,7 @@ final class SourceMarkerRanges {
     private static void mergePoint(Map<Integer, State> points, int line, State state) {
         points.merge(line, state, (a, b) -> new State(Range.DELETED, a.staged || b.staged, a.unstaged || b.unstaged));
     }
-    private static int projectBoundary(int indexLine, List<SelectedLines.Change> changes) {
+    static int projectBoundary(int indexLine, List<SelectedLines.Change> changes) {
         int delta = 0;
         for (var c : changes) {
             if (indexLine < c.baseStart()) break;

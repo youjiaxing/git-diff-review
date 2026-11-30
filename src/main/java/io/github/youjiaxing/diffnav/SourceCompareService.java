@@ -110,6 +110,8 @@ public final class SourceCompareService implements Disposable {
         final boolean staged;
         final int targetLine;
         final NavigationPosition position;
+        final NavigationPosition departure;
+        final NavigationViewport viewport;
         final Disposable lifetime = Disposer.newDisposable("Source comparison");
         final Alarm alarm;
         final long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(5);
@@ -126,8 +128,12 @@ public final class SourceCompareService implements Disposable {
             int offset = sourceLine < 0 ? source.getCaretModel().getOffset() : source.getDocument().getLineCount() == 0 ? 0
                     : source.getDocument().getLineStartOffset(Math.min(sourceLine, source.getDocument().getLineCount() - 1));
             position = NavigationPosition.capture(source.getDocument(), offset);
+            departure = NavigationPosition.capture(source.getDocument(), source.getCaretModel().getOffset());
+            viewport = new NavigationViewport(source);
             Disposer.register(SourceCompareService.this, lifetime);
             Disposer.register(lifetime, position::close);
+            Disposer.register(lifetime, departure::close);
+            Disposer.register(lifetime, viewport::close);
             alarm = new Alarm(Alarm.ThreadToUse.SWING_THREAD, lifetime);
         }
 
@@ -183,8 +189,15 @@ public final class SourceCompareService implements Disposable {
                 if (!(data instanceof EditorTabDiffPreview tab) || tab.isDisposed()) { fail(); return; }
                 preview = tab.getPreviewFile();
                 project.getService(StageNavigationService.class).beforeExplicitComparison(tree);
+                GitStageDiffRequestProcessor existing = null;
+                var previous = window.findFileComposite(preview);
+                if (previous != null) for (var editor : previous.getAllEditors())
+                    if (editor instanceof DiffEditorViewerFileEditor diff && diff.getEditorViewer() instanceof GitStageDiffRequestProcessor processor)
+                        existing = processor;
+                boolean recordsHistory = project.getService(StageNavigationService.class).recordsExplicitComparison(existing);
                 own++;
                 try {
+                    Runnable open = () -> {
                     GitStageDiffPreviewHandler.INSTANCE.selectChange(tree, target);
                     var composite = FileEditorManagerEx.getInstanceEx(project).openFile(preview, window, new FileEditorOpenOptions()
                             .withSelectAsCurrent(true).withRequestFocus(true).withReuseOpen(false)
@@ -197,6 +210,8 @@ public final class SourceCompareService implements Disposable {
                         stage.setCurrentChange(target);
                         if (stale) stage.updateRequest(true, false, null);
                     }
+                    };
+                    if (recordsHistory) StageNavigationService.runNavigation(project, open); else open.run();
                 } finally { own--; }
                 if (!valid()) return;
                 if (stage == null || !opened) { fail(); return; }
@@ -220,7 +235,7 @@ public final class SourceCompareService implements Disposable {
                 DiffUtil.scrollToCaret(editor, false);
             }
             // Position mapping is best-effort; confirmed INDEX↔LOCAL remains open if it fails.
-            project.getService(StageNavigationService.class).explicitComparisonOpened(stage, file, position);
+            project.getService(StageNavigationService.class).explicitComparisonOpened(stage, file, departure, viewport);
             cancel();
         }
 

@@ -92,6 +92,37 @@ public final class SelectedReplacementTest {
         require(undoEof.text().equals("a\n"), "Unstage of the displayed EOF deletion removes both staged content and separator blank");
         var emptyDeletion = SelectedLines.physicalHunk("\n", "", changes("\n", "").getFirst());
         require(emptyDeletion.equals(new SelectedLines.Change(0, 1, 0, 0)), "empty LOCAL deletion identifies the staged physical blank row");
+
+        String registryIndex = "\texamplekeys.No31UserAge:                   compileNo31UserAge,\n"
+                + "\texamplekeys.No32OrderTotalCount:           compileNo32OrderTotalCount,\n"
+                + "\texamplekeys.No33UserAgeItemLackRange:      compileNo33UserAgeItemLackRange,\n"
+                + "\texamplekeys.No34AccountScoreItemLackRange: compileNo34AccountScoreItemLackRange,\n";
+        String registryLocal = "\texamplekeys.No31UserAge:                    compileNo31UserAge,\n"
+                + "\texamplekeys.No32OrderTotalCount:            compileNo32OrderTotalCount,\n"
+                + "\texamplekeys.No33UserAgeItemLackRange:       compileNo33UserAgeItemLackRange,\n"
+                + "\texamplekeys.No34AccountScoreItemLackRange:  compileNo34AccountScoreItemLackRange,\n"
+                + "\texamplekeys.No38MemberLevelAtMost:          compileNo38MemberLevelAtMost,\n"
+                + "\texamplekeys.No39RegionGroupType:            compileNo39RegionGroupType,\n";
+        var registryChanges = changes(registryIndex, registryLocal);
+        require(registryChanges.size() == 1 && registryChanges.getFirst().baseEnd() - registryChanges.getFirst().baseStart() == 4
+                        && registryChanges.getFirst().desiredEnd() - registryChanges.getFirst().desiredStart() == 6,
+                "gofmt alignment fixture remains one unequal native replacement");
+        var onlyNo38 = SelectedLines.apply(registryIndex, true, registryLocal, true, registryChanges, true, 4, 5);
+        require(!onlyNo38.unresolved() && !onlyNo38.needsPreview()
+                        && onlyNo38.text().equals(registryIndex + "\texamplekeys.No38MemberLevelAtMost:          compileNo38MemberLevelAtMost,\n"),
+                "single Stage isolates a new registry row from surrounding gofmt alignment");
+        String registryWithNo38 = registryIndex + "\texamplekeys.No38MemberLevelAtMost:          compileNo38MemberLevelAtMost,\n";
+        var unstageNo38 = SelectedLines.apply(registryWithNo38, true, registryIndex, true,
+                changes(registryWithNo38, registryIndex), false, 4, 5);
+        require(!unstageNo38.unresolved() && unstageNo38.text().equals(registryIndex),
+                "single Unstage removes the isolated registry row again");
+
+        String quotedIndex = "\tvalue: \"a b\",\n\ttail: old,\n";
+        String quotedLocal = "\tvalue: \"ab\",\n\tinserted: new,\n\ttail:    old,\n";
+        var quotedChanges = changes(quotedIndex, quotedLocal);
+        var onlyInserted = SelectedLines.apply(quotedIndex, true, quotedLocal, true, quotedChanges, true, 1, 2);
+        require(onlyInserted.unresolved() && !onlyInserted.changed() && onlyInserted.text().equals(quotedIndex),
+                "quoted whitespace cannot become a second layout anchor for an otherwise ambiguous insertion");
         System.out.println("SelectedReplacementTest: " + passed + " checks passed");
     }
     static List<SelectedLines.Change> changes(String before, String after) {

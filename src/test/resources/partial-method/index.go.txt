@@ -1,0 +1,22 @@
+package example
+
+// GetRegionGroupType returns the old region grouping query.
+func (s *profileStateSnapshot) GetRegionGroupType() (int, bool) {
+	if s.regionGroupTypeLoaded {
+		return s.regionGroupType, true
+	}
+	regionId := appruntime.GetRegionId(s.ctx)
+	group, err := s.source.groupQry.GetRegionGroup(s.ctx, regionId)
+	if err != nil {
+		applog.Logger.Warn(s.ctx, "region group query failed", applog.ErrorField(err), applog.UserIdField(s.userId))
+		return 0, false
+	}
+	s.regionGroupType = int(RegionGroupType.NewServer)
+	if group.Phase >= 1 {
+		s.regionGroupType = int(RegionGroupType.GroupServer)
+	}
+	s.regionGroupTypeLoaded = true
+	return s.regionGroupType, true
+}
+
+func (s *profileStateSnapshot) Next() int { return 1 }

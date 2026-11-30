@@ -46,13 +46,21 @@ public final class SelectedLines {
 
     public static Result apply(String base, boolean baseExists, String desired, boolean desiredExists,
                                List<Change> changes, boolean selectDesired, int start, int end) {
+        return apply(base, baseExists, desired, desiredExists, changes, selectDesired, start, end, true);
+    }
+
+    private static Result apply(String base, boolean baseExists, String desired, boolean desiredExists,
+                                List<Change> changes, boolean selectDesired, int start, int end, boolean structuralFallback) {
         if (start < 0 || end <= start) return new Result(base, baseExists, false, false, List.of(), false);
         List<String> old = lines(base), wanted = lines(desired);
         var result = new ArrayList<>(old);
         var origins = new ArrayList<Integer>();
         for (int i = 0; i < old.size(); i++) origins.add(i);
         var normalized = normalize(base, desired, old, wanted, changes);
-        var effective = SelectedLineAlignment.refine(old, wanted, normalized.ranges, selectDesired, start, end, normalized.newlineTail);
+        // Structural changes already have explicit function boundaries. Raw refinement could cross them again.
+        var effective = structuralFallback
+                ? SelectedLineAlignment.refine(old, wanted, normalized.ranges, selectDesired, start, end, normalized.newlineTail)
+                : normalized.ranges;
         boolean preview = false;
         for (int i = effective.size() - 1; i >= 0; i--) {
             Change c = effective.get(i);
@@ -79,6 +87,11 @@ public final class SelectedLines {
                 for (int k = c.baseStart + relative; k < c.baseStart + relative + hi - lo; k++) origins.set(k, -1);
                 preview = true; // Equal line counts alone do not establish semantic correspondence.
             } else {
+                if (structuralFallback) {
+                    var byFunction = GoFunctionLineAlignment.changes(old, wanted);
+                    if (byFunction != null && !byFunction.equals(changes))
+                        return apply(base, baseExists, desired, desiredExists, byFunction, selectDesired, start, end, false);
+                }
                 // No insertion/deletion guess can establish the missing replacement correspondence.
                 // Reject the entire selection atomically, including any other selected hunks.
                 return new Result(base, baseExists, false, false, List.of(), true);

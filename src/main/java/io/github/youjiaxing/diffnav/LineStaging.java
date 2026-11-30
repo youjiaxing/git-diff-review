@@ -94,7 +94,9 @@ public final class LineStaging {
                 @Override public void focusGained(java.awt.event.FocusEvent event) {
                     if (controller.selectionEditor != editor) {
                         controller.interaction++;
-                        controller.invalidate(); controller.selectionEditor = editor; controller.prepare(editor);
+                        controller.invalidate(); controller.selectionEditor = editor;
+                        // AWT focus events need not hold the platform read lock.
+                        com.intellij.openapi.application.ReadAction.run(() -> controller.prepare(editor));
                     }
                 }
             };
@@ -307,7 +309,9 @@ public final class LineStaging {
         var plan = ready.plans.get(operation);
         if (plan == null) return;
         if (plan.result.unresolved()) {
-            reason("无法定位选中行对应的替换范围，请扩大选区覆盖完整替换块，或使用原生按块操作");
+            String message = "选区截断了替换块，尚无法确定操作范围；请检查完整修改块后重新选择";
+            reason(message);
+            com.intellij.codeInsight.hint.HintManager.getInstance().showInformationHint(ready.selection.editor, message);
             return;
         }
         busy = true;

@@ -3,6 +3,7 @@ package io.github.youjiaxing.diffnav.smoke;
 import com.intellij.diff.editor.DiffEditorViewerFileEditor;
 import com.intellij.diff.tools.util.side.TwosideTextDiffViewer;
 import com.intellij.ide.DataManager;
+import com.intellij.find.EditorSearchSession;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.IdeActions;
 import com.intellij.openapi.actionSystem.ex.ActionUtil;
@@ -48,6 +49,13 @@ final class SourceStagingChecks {
     private boolean rebuiltMarker;
     private JTextComponent findField;
     private String findBaseline;
+    private EditorSearchSession findSession;
+    private Component findHeader;
+    private int expectedMatch, findNavigations;
+    private long generationBeforeClose;
+    private Rectangle sourceArea;
+    private Component sourceHeader;
+    private String beforeEnterIndex;
     private com.intellij.openapi.application.AccessToken autoSave;
     private Document vetoDocument;
     private final com.intellij.openapi.Disposable saveVetoLifetime = com.intellij.openapi.util.Disposer.newDisposable("Source staging unsaved check");
@@ -56,9 +64,11 @@ final class SourceStagingChecks {
     boolean tick() throws Exception {
         if (ticks > 0 && ticks % 30 == 0 && source != null && binding() != null) {
             var ready = field(binding(), "ready");
-            Files.writeString(Path.of(System.getProperty("diffnav.smoke.report")), "SOURCE-WAIT step=" + step + " ready=" + ready
+            Files.writeString(Path.of(System.getProperty("diffnav.smoke.report")), "SOURCE-WAIT step=" + step + " ready=" + (ready != null)
                     + " unsaved=" + FileDocumentManager.getInstance().isDocumentUnsaved(source.getDocument())
                     + " selectedSource=" + (FileEditorManager.getInstance(project).getSelectedTextEditor() == source)
+                    + " selection=" + source.getSelectionModel().getSelectionStart() + ".." + source.getSelectionModel().getSelectionEnd()
+                    + " summary=" + (ready == null ? "" : field(ready, "summary"))
                     + " buttons=" + button("stage").isVisible() + "/" + button("unstage").isVisible() + "/" + button("stagedDiff").isVisible() + "\n", StandardOpenOption.APPEND);
         }
         if (++ticks > 450) throw new AssertionError("Source staging timeout at " + step + ", header=" + (source == null ? null : source.getHeaderComponent()) + ", reason=" + project.getService(StageNavigationService.class).getLastReason());
@@ -90,6 +100,7 @@ final class SourceStagingChecks {
             check.accept(source.getInlayModel().getAfterLineEndElementsInRange(0, source.getDocument().getTextLength()).size() >= 2, "source change blocks show persistent status text");
             if (!markerState("staged-one", STAGED, true, false) || !markerState("local-two", STAGED, false, true)) return false;
             capture("source-staging-initial.png");
+            sourceArea = source.getScrollingModel().getVisibleArea(); sourceHeader = source.getHeaderComponent();
             select("local-two"); next();
         } else if (step == 2) {
             if (cancelProbe == 1) {
@@ -97,18 +108,26 @@ final class SourceStagingChecks {
                 check.accept(index().equals(STAGED), "changing selection before queued source Stage cancels the old write");
                 cancelProbe = 2; select("local-two"); return false;
             }
-            if (!button("stage").isVisible()) return false;
+            if (!button("stage").isVisible() || toolbarButton("Stage 选中行") == null) return false;
+            var toolbar = selectionPopup();
+            check.accept(toolbar != null && toolbar.isVisible(), "source selection automatically exposes the nearby compact toolbar");
+            check.accept(source.getHeaderComponent() == sourceHeader && source.getScrollingModel().getVisibleArea().equals(sourceArea),
+                    "source selection toolbar leaves the editor header and viewport unchanged [before=" + sourceArea
+                            + ", after=" + source.getScrollingModel().getVisibleArea() + ", sameHeader=" + (source.getHeaderComponent() == sourceHeader) + "]");
+            check.accept(SwingUtilities.isDescendingFrom(KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner(), source.getContentComponent()),
+                    "source selection toolbar keeps keyboard focus in code");
             check.accept(!button("unstage").isVisible(), "local-only source selection offers Stage without guessed Unstage");
             if (cancelProbe == 0) {
-                button("stage").doClick(); source.getSelectionModel().removeSelection(); cancelProbe = 1; return false;
+                toolbarButton("Stage 选中行").doClick(); source.getSelectionModel().removeSelection(); cancelProbe = 1; return false;
             }
-            button("stage").doClick(); next();
+            toolbarButton("Stage 选中行").doClick(); next();
         } else if (step == 3) {
-            if (!index().equals(LOCAL) || !ready() || !button("unstage").isVisible()) return false;
+            if (!index().equals(LOCAL) || !ready() || toolbarButton("Unstage 选中行") == null) return false;
             if (!markerState("local-two", LOCAL, true, false)) return false;
             check.accept(source.getDocument().getText().equals(LOCAL) && Files.readString(Path.of(file.getPath())).equals(LOCAL), "source Stage preserves local document and disk");
             check.accept(manager.getSelectedTextEditor() == source && source.getSelectionModel().getSelectedText().equals("local-two"), "source Stage retains editor and selection");
-            button("unstage").doClick(); next();
+            check.accept(source.getScrollingModel().getVisibleArea().equals(sourceArea), "floating source Stage preserves the reading viewport");
+            toolbarButton("Unstage 选中行").doClick(); next();
         } else if (step == 4) {
             if (!index().equals(STAGED) || !ready()) return false;
             if (!markerState("local-two", STAGED, false, true)) return false;
@@ -134,6 +153,8 @@ final class SourceStagingChecks {
             if (!markerState("edited-one", STAGED, true, true)) return false;
             check.accept(FileDocumentManager.getInstance().isDocumentUnsaved(source.getDocument()) && !button("stage").isVisible(),
                     "unsaved source does not offer executable Stage");
+            check.accept(toolbarButton("Stage 选中行") != null && !toolbarButton("Stage 选中行").isEnabled(),
+                    "unsaved source selection exposes a disabled nearby Stage with a save explanation");
             vetoDocument = null;
             FileDocumentManager.getInstance().saveDocument(source.getDocument()); next();
         } else if (step == 9) {
@@ -210,9 +231,9 @@ final class SourceStagingChecks {
             check.accept(button("stagedDiff").isVisible() && !button("unstage").isVisible(), "staged deletion exposes Diff fallback instead of an ineffective source action");
             autoSave.finish(); com.intellij.openapi.util.Disposer.dispose(saveVetoLifetime);
             var path = Path.of(project.getBasePath(), "find-focus.txt");
-            var head = "head\nneedle one\nneedle two\ntail\n";
+            var head = "head\nneedle one\nneedle two\nneedle three\nneedle four\ntail\n";
             Files.writeString(path, head); git("add", "--", "find-focus.txt"); git("commit", "-m", "find focus fixture", "--only", "--", "find-focus.txt");
-            var local = "head\nneedle one\nneedle two\nneedle three\ntail\n";
+            var local = "head\nneedle one\nneedle two\nneedle three\nneedle four\nneedle five\ntail\n";
             Files.writeString(path, local);
             file = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(path);
             source = FileEditorManager.getInstance(project).openTextEditor(new OpenFileDescriptor(project, file), true);
@@ -225,29 +246,81 @@ final class SourceStagingChecks {
             ActionUtil.invokeAction(action, DataManager.getInstance().getDataContext(source.getContentComponent()), "SourceFindFocusSmoke", null, null);
             next();
         } else if (step == 18) {
-            findField = findTextComponent(source.getHeaderComponent());
-            if (findField == null) return false;
+            findSession = EditorSearchSession.get(source);
+            if (findSession == null) return false;
+            findField = findSession.getComponent().getSearchTextComponent();
+            findHeader = source.getHeaderComponent();
+            check.accept(selectionPopup() == null, "opening native Find closes the source selection toolbar");
             findBaseline = source.getDocument().getText();
             findField.requestFocusInWindow(); findField.setText("needle");
-            dispatchKey(findField, KeyEvent.VK_ENTER, '\n');
             next();
         } else if (step == 19) {
-            if (ticks < 4) return false;
-            var focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
-            check.accept(focusOwner != null && SwingUtilities.isDescendingFrom(focusOwner, findField), "Ctrl+F keeps focus in the Find field after Enter advances a match");
-            check.accept(findField.getText().equals("needle"), "Find query remains active after advancing a match");
-            check.accept(source.getDocument().getText().equals(findBaseline), "Find navigation does not modify source code");
-            var escape = ActionManager.getInstance().getAction(IdeActions.ACTION_EDITOR_ESCAPE);
-            if (escape != null) ActionUtil.invokeAction(escape, DataManager.getInstance().getDataContext(findField), "SourceFindFocusSmoke", null, null);
-            else dispatchKey(findField, KeyEvent.VK_ESCAPE, (char) 27);
-            source.getContentComponent().requestFocusInWindow();
-            next();
+            if (findSession.isSearchInProgress() || findSession.getSearchResults().getMatchesCount() != 5
+                    || findSession.getSearchResults().getCursor() == null || !findHasFocus()) return false;
+            enterNextMatch(); next();
         } else if (step == 20) {
-            if (ticks < 2) return false;
+            if (ticks < 4) return false;
+            checkFindNavigation("Enter " + (++findNavigations));
+            check.accept(findHasFocus(), "Find keeps keyboard focus after Enter " + findNavigations);
+            if (findNavigations < 3) { enterNextMatch(); ticks = 0; return false; }
+            source.getContentComponent().requestFocusInWindow(); next();
+        } else if (step == 21) {
+            var focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+            if (focusOwner == null || !SwingUtilities.isDescendingFrom(focusOwner, source.getContentComponent())) return false;
+            project.getService(SourceStagingService.class).refresh(); next();
+        } else if (step == 22) {
+            if (ticks < 4) return false;
+            check.accept(EditorSearchSession.get(source) == findSession && source.getHeaderComponent() == findHeader,
+                    "source focus and staging refresh preserve the active native Find session and header");
+            expectedMatch = nextMatch();
+            var nextButton = nextOccurrenceButton(findHeader);
+            check.accept(nextButton != null, "native Find next-match toolbar button is available");
+            nextButton.click(); next();
+        } else if (step == 23) {
+            if (ticks < 4) return false;
+            checkFindNavigation("native next-match toolbar button with source focus");
+            source.getContentComponent().requestFocusInWindow(); next();
+        } else if (step == 24) {
+            var focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+            if (focusOwner == null || !SwingUtilities.isDescendingFrom(focusOwner, source.getContentComponent())) return false;
+            project.getService(SourceStagingService.class).refresh();
+            check.accept(((com.intellij.openapi.editor.ex.EditorEx) source).getPermanentHeaderComponent() == null
+                            && (boolean) field(binding(), "refreshDeferred"),
+                    "Find close fixture has source focus, deferred refresh and no permanent header");
+            generationBeforeClose = (long) field(binding(), "generation");
+            findSession.close(); next();
+        } else if (step == 25) {
             var focusOwner = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
             if (focusOwner == null || !SwingUtilities.isDescendingFrom(focusOwner, source.getContentComponent())) return false;
             if (!ready()) return false;
-            check.accept(true, "closing Find returns to the source editor and resumes staging state refresh");
+            check.accept(EditorSearchSession.get(source) == null && (long) field(binding(), "generation") > generationBeforeClose,
+                    "native Find close resumes a fresh staging calculation while source already has focus");
+            select("needle five"); next();
+        } else if (step == 26) {
+            if (toolbarButton("Stage 选中行") == null) return false;
+            dispatchKey(source.getContentComponent(), KeyEvent.VK_ESCAPE, (char) 27); next();
+        } else if (step == 27) {
+            if (ticks < 3) return false;
+            check.accept(selectionPopup() == null, "Escape dismisses the nearby source toolbar without clearing the selection");
+            check.accept(source.getSelectionModel().getSelectedText().equals("needle five"), "Escape preserves the selected source text");
+            project.getService(SourceStagingService.class).refresh(); next();
+        } else if (step == 28) {
+            if (ticks < 5 || !ready()) return false;
+            check.accept(selectionPopup() == null, "background refresh does not reopen an Escape-dismissed toolbar");
+            source.getSelectionModel().removeSelection();
+            source.getCaretModel().moveToOffset(source.getDocument().getText().indexOf("needle five"));
+            var queue = Toolkit.getDefaultToolkit().getSystemEventQueue(); long now = System.currentTimeMillis();
+            queue.postEvent(new KeyEvent(source.getContentComponent(), KeyEvent.KEY_PRESSED, now, KeyEvent.SHIFT_DOWN_MASK, KeyEvent.VK_END, KeyEvent.CHAR_UNDEFINED));
+            queue.postEvent(new KeyEvent(source.getContentComponent(), KeyEvent.KEY_RELEASED, now + 1, KeyEvent.SHIFT_DOWN_MASK, KeyEvent.VK_END, KeyEvent.CHAR_UNDEFINED)); next();
+        } else if (step == 29) {
+            if (toolbarButton("Stage 选中行") == null) return false;
+            check.accept(source.getSelectionModel().getSelectedText().equals("needle five"), "keyboard selection reopens the source toolbar for the actual selected line");
+            beforeEnterIndex = git("show", ":find-focus.txt");
+            dispatchKey(source.getContentComponent(), KeyEvent.VK_ENTER, '\n'); next();
+        } else if (step == 30) {
+            if (ticks < 5) return false;
+            check.accept(!source.getDocument().getText().equals(findBaseline) && git("show", ":find-focus.txt").equals(beforeEnterIndex),
+                    "Enter with the source toolbar visible edits source normally and does not Stage");
             return true;
         }
         return false;
@@ -277,17 +350,44 @@ final class SourceStagingChecks {
         if (at < 0) throw new AssertionError("No selection text: " + text);
         editor.getCaretModel().moveToOffset(at); editor.getSelectionModel().setSelection(at, at + text.length());
     }
-    private static JTextComponent findTextComponent(Component component) {
-        if (component instanceof JTextComponent text) return text;
+    private boolean findHasFocus() {
+        var focus = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner();
+        return focus != null && SwingUtilities.isDescendingFrom(focus, findField);
+    }
+    private int nextMatch() {
+        int current = findSession.getSearchResults().getCursor().getStartOffset();
+        int next = findBaseline.indexOf("needle", current + 1);
+        return next >= 0 ? next : findBaseline.indexOf("needle");
+    }
+    private void enterNextMatch() {
+        expectedMatch = nextMatch();
+        dispatchKey(KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusOwner(), KeyEvent.VK_ENTER, '\n');
+    }
+    private void checkFindNavigation(String trigger) {
+        check.accept(EditorSearchSession.get(source) == findSession && source.getHeaderComponent() == findHeader && findField.isShowing(),
+                trigger + " preserves the displayed native Find session and header");
+        check.accept(findSession.getSearchResults().getCursor().getStartOffset() == expectedMatch
+                        && source.getSelectionModel().getSelectionStart() == expectedMatch,
+                trigger + " advances to the expected next match (expected=" + expectedMatch + ", cursor="
+                        + findSession.getSearchResults().getCursor().getStartOffset() + ", selection="
+                        + source.getSelectionModel().getSelectionStart() + ")");
+        check.accept(findField.getText().equals("needle") && source.getDocument().getText().equals(findBaseline),
+                trigger + " preserves query and source contents");
+    }
+    private static com.intellij.openapi.actionSystem.impl.ActionButton nextOccurrenceButton(Component component) {
+        if (component instanceof com.intellij.openapi.actionSystem.impl.ActionButton button
+                && button.getAction().getClass().getSimpleName().equals("NextOccurrenceAction")) return button;
         if (component instanceof Container parent) for (var child : parent.getComponents()) {
-            var found = findTextComponent(child); if (found != null) return found;
+            var found = nextOccurrenceButton(child); if (found != null) return found;
         }
         return null;
     }
     private static void dispatchKey(Component target, int code, char character) {
         long now = System.currentTimeMillis();
-        target.dispatchEvent(new KeyEvent(target, KeyEvent.KEY_PRESSED, now, 0, code, character));
-        target.dispatchEvent(new KeyEvent(target, KeyEvent.KEY_RELEASED, now + 1, 0, code, character));
+        var queue = Toolkit.getDefaultToolkit().getSystemEventQueue();
+        queue.postEvent(new KeyEvent(target, KeyEvent.KEY_PRESSED, now, 0, code, character));
+        queue.postEvent(new KeyEvent(target, KeyEvent.KEY_TYPED, now, 0, KeyEvent.VK_UNDEFINED, character));
+        queue.postEvent(new KeyEvent(target, KeyEvent.KEY_RELEASED, now + 1, 0, code, character));
     }
     private boolean ready() throws Exception {
         if (source == null || source.isDisposed() || binding() == null || field(binding(), "ready") == null || (boolean) field(binding(), "busy")) return false;
@@ -300,6 +400,23 @@ final class SourceStagingChecks {
         var method = type.getDeclaredMethod("binding", Editor.class); method.setAccessible(true); return method.invoke(null, source);
     }
     private JButton button(String field) throws Exception { return (JButton) field(binding(), field); }
+    private com.intellij.openapi.ui.popup.JBPopup selectionPopup() throws Exception {
+        if (binding() == null) return null;
+        var toolbar = field(binding(), "selectionToolbar");
+        if (toolbar == null) return null;
+        var method = toolbar.getClass().getDeclaredMethod("popup"); method.setAccessible(true);
+        return (com.intellij.openapi.ui.popup.JBPopup) method.invoke(toolbar);
+    }
+    private JButton toolbarButton(String text) throws Exception {
+        var popup = selectionPopup(); return popup == null || !popup.isVisible() ? null : findButton(popup.getContent(), text);
+    }
+    private static JButton findButton(Component component, String text) {
+        if (component instanceof JButton button && button.getText().equals(text)) return button;
+        if (component instanceof Container parent) for (var child : parent.getComponents()) {
+            var found = findButton(child, text); if (found != null) return found;
+        }
+        return null;
+    }
     private static Object field(Object owner, String name) throws Exception { var f = owner.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(owner); }
     private RangeHighlighter marker() {
         for (var h : DocumentMarkupModel.forDocument(source.getDocument(), project, false).getAllHighlighters())

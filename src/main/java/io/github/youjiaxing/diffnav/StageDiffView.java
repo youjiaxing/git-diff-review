@@ -43,6 +43,17 @@ final class StageDiffView {
     Editor editor(Side side) { return side == Side.LEFT ? left : right; }
     Editor currentEditor() { return viewer instanceof TwosideTextDiffViewer two ? two.getCurrentEditor() : right; }
     Side side(Editor editor) { return editor == left ? Side.LEFT : Side.RIGHT; }
+    void setSide(Side side) { if (viewer instanceof TwosideTextDiffViewer two) two.setCurrentSide(side); }
+    boolean restoreViewport(NavigationViewport leftViewport, NavigationViewport rightViewport) {
+        var sync = viewer instanceof TwosideTextDiffViewer two ? two.getSyncScrollSupport() : null;
+        if (sync != null) sync.enterDisableScrollSection();
+        try {
+            boolean restored = true;
+            if (left != null && leftViewport != null) restored &= leftViewport.restore(left);
+            if (rightViewport != null) restored &= rightViewport.restore(right);
+            return restored;
+        } finally { if (sync != null) sync.exitDisableScrollSection(); }
+    }
     void markStagingEditors() {
         if (left != null) left.putUserData(StageNavigationService.STAGE_EDITOR, true);
         right.putUserData(StageNavigationService.STAGE_EDITOR, true);

@@ -231,33 +231,24 @@ public final class SourceMarkerService implements Disposable {
         @Override public Position getPosition() { return originalEx.getPosition(); }
         @Override public boolean isSticky() { return originalEx.isSticky(); }
         @Override public boolean canDoAction(Editor editor, MouseEvent event) {
-            if (watch.current()) {
-                // Both tooltip and local actions describe the clicked source row.
-                int line = editor.xyToLogicalPosition(new Point(0, event.getY())).line;
-                var descriptions = new LinkedHashSet<String>();
-                for (var mark : watch.marks) {
-                    if (mark.hasLines() && mark.getLine1() <= line && line < mark.getLine2()) descriptions.add(status(mark.staged, mark.unstaged));
-                    if (!mark.hasLines() && Math.abs(event.getY() - editor.logicalPositionToXY(new LogicalPosition(mark.getLine1(), 0)).y) <= editor.getLineHeight() / 4)
-                        descriptions.add("行间删除：" + status(mark.staged, mark.unstaged));
-                }
-                tooltip = descriptions.isEmpty() ? "点击查看此处修改的代码对比和操作"
-                        : String.join("；", descriptions) + "；点击查看此处修改的代码对比和操作";
+            var hit = hit(editor, event);
+            if (hit != null) {
+                tooltip = (hit.mark.hasLines() ? "" : "行间删除：") + status(hit.mark.staged, hit.mark.unstaged)
+                        + "；点击查看此处修改的代码对比和操作";
+                return true;
             }
             return original.canDoAction(editor, event);
         }
-        @Override public boolean canDoAction(MouseEvent event) { return original.canDoAction(event); }
+        @Override public boolean canDoAction(MouseEvent event) {
+            return event.getComponent() instanceof EditorGutterComponentEx gutter
+                    ? canDoAction(gutter.getEditor(), event) : original.canDoAction(event);
+        }
         @Override public void doAction(Editor editor, MouseEvent event) {
             if (!enabled() || editor.getEditorKind() != EditorKind.MAIN_EDITOR || editor.isViewer()) { original.doAction(editor, event); return; }
-            if (watch.current()) {
-                int line = editor.xyToLogicalPosition(new Point(0, event.getY())).line;
-                SourceMarkerRanges.Mark target = null;
-                for (var mark : watch.marks) if (!mark.hasLines()
-                        && Math.abs(event.getY() - editor.logicalPositionToXY(new LogicalPosition(mark.getLine1(), 0)).y) <= editor.getLineHeight() / 4) {
-                    target = mark; line = mark.getLine1(); break;
-                }
-                if (target == null) for (var mark : watch.marks) if (mark.hasLines() && mark.getLine1() <= line && line < mark.getLine2()) { target = mark; break; }
-                if (target != null && project.getService(SourceStagingService.class).showMarker(editor, line, !target.hasLines(),
-                        status(target.staged, target.unstaged), event, () -> original.doAction(editor, event))) {
+            var hit = hit(editor, event);
+            if (hit != null) {
+                if (project.getService(SourceStagingService.class).showMarker(editor, hit.line, !hit.mark.hasLines(),
+                        status(hit.mark.staged, hit.mark.unstaged), event, () -> original.doAction(editor, event))) {
                     // Native gutter actions consume release before the editor synthesizes a
                     // click for breakpoint listeners. Preserve that contract when taking over.
                     event.consume();
@@ -265,6 +256,34 @@ public final class SourceMarkerService implements Disposable {
                 }
             }
             original.doAction(editor, event);
+        }
+        private MarkerHit hit(Editor editor, MouseEvent event) {
+            if (!enabled() || !watch.current() || editor.getEditorKind() != EditorKind.MAIN_EDITOR || editor.isViewer()
+                    || !(event.getComponent() instanceof EditorGutterComponentEx) || !LineStatusMarkerDrawUtil.isInsideMarkerArea(event)) return null;
+            int y = event.getY(), logical = editor.xyToLogicalPosition(new Point(0, y)).line;
+            var clip = new Rectangle(0, y - editor.getLineHeight(), editor.getComponent().getWidth(), editor.getLineHeight() * 2 + 1);
+            MarkerHit best = null;
+            // Match the same projected geometry used for painting, including folded and wrapped rows.
+            for (boolean points : new boolean[]{true, false}) {
+                for (var block : visibleBlocks(editor, watch.marks, points, clip)) {
+                    if (!under(block.changes, y, editor.getLineHeight() / 3)) continue;
+                    for (var range : block.ranges) {
+                        var mark = (SourceMarkerRanges.Mark) range;
+                        for (var single : VisibleRangeMerger.merge(editor, List.of(mark), FLAGS, clip)) {
+                            if (!under(single.changes, y, editor.getLineHeight() / 3)) continue;
+                            boolean bottom = single.changes.stream().anyMatch(c -> c.y1 != c.y2 && y == c.y2);
+                            boolean containsLine = mark.getLine1() <= logical && logical < mark.getLine2();
+                            // Several source ranges can occupy one folded row. Prefer its real
+                            // local modification over an unchanged staged prefix on the fold header.
+                            int priority = points ? 0 : bottom ? 1 : mark.unstaged ? containsLine ? 2 : 3 : containsLine ? 4 : 5;
+                            int line = mark.hasLines() ? Math.clamp(logical, mark.getLine1(), mark.getLine2() - 1) : mark.getLine1();
+                            if (best == null || priority < best.priority) best = new MarkerHit(mark, line, priority);
+                        }
+                    }
+                }
+                if (best != null && best.priority == 0) break;
+            }
+            return best;
         }
         @Override public Rectangle calcBounds(Editor editor, int line, Rectangle rect) { return original.calcBounds(editor, line, rect); }
         @Override public String getTooltipText() { return tooltip; }
@@ -279,10 +298,21 @@ public final class SourceMarkerService implements Disposable {
                 // Keep deletion anchors separate so their flags never spread into neighboring rows.
                 var clip = graphics.getClipBounds() == null ? rect : graphics.getClipBounds();
                 for (boolean points : new boolean[]{false, true})
-                    for (var block : VisibleRangeMerger.merge(editor, watch.marks.stream().filter(r -> r.hasLines() != points).toList(), FLAGS, clip))
+                    for (var block : visibleBlocks(editor, watch.marks, points, clip))
                         paintBlock(g, editor, block.changes);
             } finally { g.dispose(); }
         }
+    }
+    private record MarkerHit(SourceMarkerRanges.Mark mark, int line, int priority) {}
+    private static List<ChangesBlock<Flags>> visibleBlocks(Editor editor, List<SourceMarkerRanges.Mark> marks, boolean points, Rectangle clip) {
+        return VisibleRangeMerger.merge(editor, marks.stream().filter(r -> r.hasLines() != points).toList(), FLAGS, clip);
+    }
+    private static boolean under(List<ChangedLines<Flags>> changes, int y, int pointGap) {
+        for (var change : changes) {
+            if (change.y1 == change.y2 ? change.y1 - pointGap <= y && y < change.y2 + pointGap
+                    : change.y1 <= y && y <= change.y2) return true;
+        }
+        return false;
     }
     /** Build-262 native stage rendering, applied to granular ranges instead of combined block flags. */
     private static void paintBlock(Graphics2D g, Editor editor, List<ChangedLines<Flags>> changes) {

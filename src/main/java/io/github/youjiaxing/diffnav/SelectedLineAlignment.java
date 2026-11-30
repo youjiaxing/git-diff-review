@@ -21,6 +21,8 @@ final class SelectedLineAlignment {
             if (start <= a && end >= b) { result.add(c); continue; }
             int oldCount = c.baseEnd() - c.baseStart(), newCount = c.desiredEnd() - c.desiredStart();
             if (oldCount > 0 && newCount > 0 && oldCount != newCount) {
+                var layoutSplit = alignment.splitLayoutChanges(old, wanted, c);
+                if (layoutSplit != null) { result.addAll(layoutSplit); continue; }
                 // Analyze a synthetic EOF change jointly only if realignment succeeds; otherwise retain both native blocks.
                 if (newlineTail && i == changes.size() - 2) {
                     var tail = changes.getLast();
@@ -36,6 +38,83 @@ final class SelectedLineAlignment {
             result.add(c);
         }
         return result;
+    }
+
+    private record Anchor(int oldLine, int newLine) {}
+
+    /**
+     * A formatter can turn unchanged rows plus an insertion into one unequal replacement by adjusting alignment
+     * whitespace on every existing row. Only unique, order-preserving rows whose non-layout contents are identical
+     * are accepted as anchors; quoted contents remain byte-for-byte significant.
+     */
+    private List<SelectedLines.Change> splitLayoutChanges(List<String> old, List<String> wanted, SelectedLines.Change c) {
+        int oldCount = c.baseEnd() - c.baseStart(), newCount = c.desiredEnd() - c.desiredStart();
+        if (oldCount > MAX_CANDIDATES || newCount > MAX_CANDIDATES) return null;
+        var anchors = new ArrayList<Anchor>();
+        for (int oldLine = c.baseStart(); oldLine < c.baseEnd(); oldLine++) {
+            String key = layoutKey(old.get(oldLine));
+            if (key.isBlank() || count(old, c.baseStart(), c.baseEnd(), key) != 1) continue;
+            int match = -1;
+            for (int newLine = c.desiredStart(); newLine < c.desiredEnd(); newLine++) {
+                if (!layoutKey(wanted.get(newLine)).equals(key)) continue;
+                if (match >= 0) { match = -2; break; }
+                match = newLine;
+            }
+            if (match >= 0) anchors.add(new Anchor(oldLine, match));
+        }
+        // Two independent anchors are the minimum evidence for splitting a coarse replacement safely.
+        if (anchors.size() < 2) return null;
+        int previousNew = c.desiredStart() - 1;
+        for (var anchor : anchors) {
+            if (anchor.newLine <= previousNew) return null;
+            previousNew = anchor.newLine;
+        }
+        var result = new ArrayList<SelectedLines.Change>();
+        int oldLine = c.baseStart(), newLine = c.desiredStart();
+        for (var anchor : anchors) {
+            add(result, oldLine, anchor.oldLine, newLine, anchor.newLine);
+            if (!old.get(anchor.oldLine).equals(wanted.get(anchor.newLine)))
+                result.add(new SelectedLines.Change(anchor.oldLine, anchor.oldLine + 1, anchor.newLine, anchor.newLine + 1));
+            oldLine = anchor.oldLine + 1; newLine = anchor.newLine + 1;
+        }
+        add(result, oldLine, c.baseEnd(), newLine, c.desiredEnd());
+        return result.size() == 1 && result.getFirst().equals(c) ? null : result;
+    }
+
+    private static void add(List<SelectedLines.Change> result, int oldStart, int oldEnd, int newStart, int newEnd) {
+        if (oldStart != oldEnd || newStart != newEnd)
+            result.add(new SelectedLines.Change(oldStart, oldEnd, newStart, newEnd));
+    }
+
+    private static int count(List<String> lines, int start, int end, String key) {
+        int matches = 0;
+        for (int i = start; i < end; i++) if (layoutKey(lines.get(i)).equals(key)) matches++;
+        return matches;
+    }
+
+    private static String layoutKey(String line) {
+        var key = new StringBuilder(line.length());
+        char quote = 0;
+        boolean escaped = false;
+        boolean outsideWhitespace = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (quote != 0) {
+                key.append(ch);
+                outsideWhitespace = false;
+                if (escaped) escaped = false;
+                else if (ch == '\\' && quote != '`') escaped = true;
+                else if (ch == quote) quote = 0;
+            } else if (ch == '"' || ch == '\'' || ch == '`') {
+                quote = ch; outsideWhitespace = false; key.append(ch);
+            } else if (Character.isWhitespace(ch)) {
+                if (!outsideWhitespace) key.append(' ');
+                outsideWhitespace = true;
+            } else {
+                outsideWhitespace = false; key.append(ch);
+            }
+        }
+        return key.toString();
     }
 
     private List<SelectedLines.Change> split(List<String> old, List<String> wanted, SelectedLines.Change c, int oldEnd, int newEnd) {

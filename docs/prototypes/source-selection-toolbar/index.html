@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>普通源码选行暂存 · 交互原型</title>
+<style>
+:root{color-scheme:dark;--fg:var(--foreground,#d6d8dd);--dim:var(--muted-foreground,#9ba1ac);--line:var(--border,#3d4149);--surface:var(--code-background,#1e1f22);--panel:var(--popover,#2b2d30);--blue:var(--primary,#4c80ef);--green:var(--success,#6aab73);--yellow:var(--warning,#e0b566);font:13px/1.55 var(--font-sans,system-ui,sans-serif);color:var(--fg)}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}button,select,input{font:inherit}button,select{color:var(--fg);border:1px solid var(--line);background:var(--panel);border-radius:5px;min-height:30px;padding:4px 10px;cursor:pointer}button:hover{border-color:var(--blue)}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}button:disabled{opacity:.48;cursor:default}button.active{border-color:var(--blue);background:color-mix(in srgb,var(--blue) 19%,var(--panel))}.controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}.label{color:var(--dim);font-size:12px}.controls select{flex:1;max-width:220px;min-width:160px}.description{margin:5px 0 14px;color:var(--dim);min-height:22px}.ide{padding:16px;background:var(--surface);border:1px solid var(--line);border-radius:var(--radius,9px);overflow:hidden}.tab{display:flex;align-items:center;gap:9px;padding-bottom:9px;border-bottom:1px solid var(--line);font-size:13px}.file-icon{font-weight:700;color:var(--blue);font-size:11px}.tab .ordinary{margin-left:auto;color:var(--dim);font-size:11px}.breadcrumb{font-size:11px;color:var(--dim);padding:8px 0}.find{display:none;align-items:center;gap:7px;padding:7px;background:var(--panel);border-bottom:1px solid var(--line)}.find.open{display:flex}.find input{min-width:0;flex:1;background:var(--surface);border:1px solid var(--line);color:var(--fg);padding:4px 8px;border-radius:4px}.viewport{position:relative;height:354px;overflow:auto;scrollbar-color:var(--line) var(--surface)}.code{outline:0;white-space:pre;min-width:650px;width:max-content;min-height:100%;padding:6px 16px 90px 0;tab-size:4;font:12.5px/25px var(--font-mono,Consolas,monospace);caret-color:var(--fg)}.row{position:relative;min-height:25px;padding-left:64px}.row:before{content:attr(data-number);position:absolute;left:0;width:42px;text-align:right;color:#747b88;user-select:none;pointer-events:none}.row:after{content:"";position:absolute;left:49px;top:2px;width:4px;height:21px;box-sizing:border-box;border-radius:1px;background:transparent;pointer-events:none}.row[data-state="unstaged"]:after{background:var(--green)}.row[data-state="staged"]:after{border:1px solid var(--green)}.row[data-state="mixed"]:after{border:1px solid var(--green);background:linear-gradient(to right,var(--green) 50%,transparent 50%)}.kw{color:#cf8e6d}.type{color:#b7b4e8}.comment{color:#7e8797}.string{color:#6aab73}.code ::selection{background:#355682;color:#eef3fc}.overlay{position:absolute;inset:0;pointer-events:none;overflow:hidden}.stagebox{position:absolute;pointer-events:auto;background:var(--panel);border:1px solid color-mix(in srgb,var(--line) 70%,var(--fg));border-radius:7px;box-shadow:0 5px 16px #0006;max-width:calc(100% - 12px);padding:6px;z-index:5}.stagebox[hidden]{display:none}.stagebox .actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}.stagebox button{white-space:nowrap;min-height:30px;font-size:12px;padding:4px 9px}.stagebox .primary{background:var(--blue);border-color:var(--blue);color:var(--primary-foreground,#fff)}.stagebox .range{color:var(--dim);font-size:11px;white-space:nowrap}.stagebox.compact .heading{display:none}.stagebox.card{min-width:240px;padding:10px}.stagebox.card .heading{display:flex;justify-content:space-between;gap:16px;margin-bottom:8px}.stagebox.card .range{font-size:12px;color:var(--fg)}.stagebox.card .inline-range{display:none}.state-text{font-size:11px;color:var(--green)}.reason{font-size:11px;color:var(--yellow);margin:5px 3px 1px}.editor-frame{position:relative}.statusbar{display:flex;gap:12px;align-items:center;min-height:30px;border-top:1px solid var(--line);color:var(--dim);font-size:11px;padding-top:7px}.statusbar #result{flex:1}.statusbar .done{color:var(--green)}.notes{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px;color:var(--dim);font-size:11px;margin:10px 0 0}.hint{margin:8px 0 0;font-size:12px;color:var(--dim)}.meta{margin:7px 0 0;font-size:11px;color:var(--dim)}.menu{position:absolute;display:none;z-index:9;padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:6px;box-shadow:0 4px 12px #0005}.menu button{display:block;width:100%;text-align:left;background:none;border:0}.menu.open{display:block}.dirty{color:var(--yellow)}@media(max-width:500px){.ide{padding:12px}.tab .ordinary{display:none}.controls .variant{flex:1}.stagebox .inline-range{max-width:94px;overflow:hidden;text-overflow:ellipsis}.viewport{height:330px}.notes{display:block}.description{font-size:12px}}
+</style>
+<div class="controls" aria-label="原型方案切换">
+  <span class="label">原型控制</span>
+  <button class="variant active" data-variant="compact" aria-pressed="true">A · 紧凑浮条</button>
+  <button class="variant" data-variant="card" aria-pressed="false">B · 状态操作卡</button>
+</div>
+<p class="description" id="variant-description">A：范围与操作放在一行，靠近选区末端，尽量少遮挡代码。</p>
+<div class="controls" aria-label="演示场景">
+  <select id="scenario" aria-label="选择演示场景">
+    <option value="unstaged">未暂存修改</option><option value="staged">已暂存内容</option><option value="mixed">已暂存，另有修改</option><option value="clean">无可操作修改</option><option value="unsaved">源码尚未保存</option>
+  </select>
+  <button id="sample">选中示例三行</button>
+  <button id="save" hidden>模拟保存</button>
+  <button id="find-toggle" title="模拟原生查找，或在代码中按 Ctrl+F">查找</button>
+  <button id="reset">重置</button>
+</div>
+<div class="ide">
+  <div class="tab"><span class="file-icon">GO</span><span>query_service.go</span><span id="dirty" class="dirty" hidden>●</span><span class="ordinary">普通源码 · 演示项目</span></div>
+  <div class="breadcrumb">demo / application / query_service.go</div>
+  <div id="find" class="find"><input id="find-field" aria-label="查找演示代码" placeholder="查找" value="result"><span id="match">1 / 3</span><button id="find-next" title="下一个匹配">↓</button><button id="find-close" aria-label="关闭查找">×</button></div>
+  <div class="editor-frame" id="frame">
+    <div id="viewport" class="viewport"><div id="code" class="code" contenteditable="true" spellcheck="false" role="textbox" aria-multiline="true" aria-label="可选择和编辑的源码演示"></div></div>
+    <div class="overlay" id="overlay"><div id="stagebox" class="stagebox compact" hidden>
+      <div class="heading"><span class="range" id="card-range"></span><span id="state-text" class="state-text"></span></div>
+      <div class="actions"><span class="range inline-range" id="inline-range"></span><button id="stage" class="primary">Stage 选中行</button><button id="unstage">Unstage 选中行</button></div>
+      <div id="reason" class="reason" hidden>先保存源码，再暂存选中行</div>
+    </div></div>
+    <div id="context-menu" class="menu" role="menu"><button id="menu-stage" role="menuitem">Stage 选中行</button><button id="menu-unstage" role="menuitem">Unstage 选中行</button></div>
+  </div>
+  <div class="statusbar"><span id="result" aria-live="polite">已选中示例修改</span><span id="location">116:29</span><span>UTF-8 · LF</span></div>
+</div>
+<p class="hint">拖选代码或用 Shift + 方向键调整选区；点击按钮体验暂存。Esc 收起浮条，重新选区后再出现。</p>
+<div class="notes"><span>实心：未暂存　空心：已暂存　半填充：另有修改</span><span id="focus-note">焦点留在代码</span></div>
+<p class="meta">交互原型：所有修改和暂存都只发生在此演示中，不读写真实文件或 Git。</p>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const code = $('code'), viewport = $('viewport'), box = $('stagebox');
+  const example = [
+    '<span class="kw">package</span> application', '',
+    '<span class="comment">// QueryService handles application queries.</span>',
+    '<span class="kw">type</span> QueryService <span class="kw">struct</span> {',
+    '    repository Repository', '}', '',
+    '<span class="kw">func</span> (s *QueryService) List(ctx Context) ([]Item, error) {',
+    '    items, err := s.repository.List(ctx)',
+    '    <span class="kw">if</span> err != nil {',
+    '        <span class="kw">return</span> nil, err', '    }', '',
+    '    result := make([]Item, 0, len(items))',
+    '    <span class="kw">for</span> _, item := <span class="kw">range</span> items {',
+    '        result = append(result, item)', '    }', '',
+    '    <span class="kw">return</span> result, nil', '}', '',
+    '<span class="kw">func</span> (s *QueryService) Count(ctx Context) (int, error) {',
+    '    items, err := s.repository.List(ctx)', '    <span class="kw">if</span> err != nil {',
+    '        <span class="kw">return</span> 0, err', '    }', '',
+    '    count := len(items)', '    <span class="kw">return</span> count, nil', '}', '',
+    '<span class="comment">// Keep unrelated changes outside the selected range.</span>',
+    '<span class="kw">func</span> normalize(item Item) Item {', '    item.Name = strings.TrimSpace(item.Name)', '    <span class="kw">return</span> item', '}'
+  ];
+  const model = {
+    states: [], saved: true, busy: false, selection: null, dismissed: false, search: false, revision: 0,
+    reset(scenario) {
+      this.revision++; this.saved = scenario !== 'unsaved'; this.busy = false; this.selection = null; this.dismissed = false; this.search = false;
+      this.states = example.map((_, i) => i >= 13 && i <= 15 ? (scenario === 'unsaved' ? 'unstaged' : scenario) : i === 27 ? 'unstaged' : 'clean');
+    },
+    operations() {
+      if (!this.selection) return {stage:false,unstage:false,changed:0};
+      const selected = this.states.slice(this.selection.start, this.selection.end + 1);
+      return {stage:selected.some(s => s === 'unstaged' || s === 'mixed'), unstage:selected.some(s => s === 'staged' || s === 'mixed'), changed:selected.filter(s => s !== 'clean').length};
+    },
+    apply(operation, selection) {
+      for (let i = selection.start; i <= selection.end; i++) {
+        const state = this.states[i];
+        if (operation === 'stage' && (state === 'unstaged' || state === 'mixed')) this.states[i] = 'staged';
+        if (operation === 'unstage' && (state === 'staged' || state === 'mixed')) this.states[i] = 'unstaged';
+      }
+    }
+  };
+  let variant = new URLSearchParams(location.search).get('variant') === 'card' ? 'card' : 'compact';
+  let nativeRange = null, selectionTimer = 0, dragging = false, lastRect = null, keyboardSelection = false, interaction = 0;
+  function rowOf(node) { const element = node && (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement); return element?.closest('.row'); }
+  function indexOf(node) { const row = rowOf(node); return row && code.contains(row) ? Number(row.dataset.index) : null; }
+  function message(text, done = false) { $('result').textContent = text; $('result').className = done ? 'done' : ''; }
+  function markers() { [...code.children].forEach((row, i) => row.dataset.state = model.states[i] || 'clean'); $('dirty').hidden = model.saved; $('save').hidden = model.saved; }
+  function reset() {
+    model.reset($('scenario').value); nativeRange = null; box.hidden = true; $('find').classList.remove('open');
+    code.innerHTML = example.map((text,i) => `<div class="row" data-index="${i}" data-number="${101+i}">${text || '<br>'}</div>`).join('');
+    markers(); viewport.scrollTop = 180; viewport.scrollLeft = 0; sample();
+  }
+  function sample() {
+    if (model.busy) { model.revision++; model.busy = false; }
+    model.dismissed = false; const rows = code.children;
+    const first = document.createTreeWalker(rows[13], NodeFilter.SHOW_TEXT).nextNode();
+    const walker = document.createTreeWalker(rows[15], NodeFilter.SHOW_TEXT); let last = walker.nextNode(), next;
+    while ((next = walker.nextNode())) last = next;
+    const range = document.createRange(); range.setStart(first, 4); range.setEnd(last, last.length);
+    code.focus({preventScroll:true}); const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    readSelection();
+  }
+  function readSelection() {
+    if (model.busy || model.search) return;
+    const selection = getSelection();
+    if (!selection.rangeCount || selection.isCollapsed || !code.contains(selection.anchorNode) || !code.contains(selection.focusNode)) {
+      model.selection = null; nativeRange = null; box.hidden = true; return;
+    }
+    const range = selection.getRangeAt(0), start = indexOf(range.startContainer), end = indexOf(range.endContainer);
+    if (start === null || end === null) { box.hidden = true; return; }
+    let actualEnd = end;
+    if (end > start && range.endOffset === 0 && range.endContainer === rowOf(range.endContainer)?.firstChild) actualEnd--;
+    model.selection = {start,end:Math.max(start,actualEnd)}; nativeRange = range.cloneRange();
+    const endpoint = range.cloneRange(); endpoint.collapse(selection.focusNode === range.startContainer && selection.focusOffset === range.startOffset);
+    lastRect = endpoint.getBoundingClientRect();
+    if (!lastRect.height) { const rects = [...range.getClientRects()].filter(r => r.height); lastRect = rects.at(-1); }
+    $('location').textContent = `${101+end}:${selection.focusOffset+1}`;
+    show();
+  }
+  function show() {
+    const ops = model.operations();
+    if (model.search || model.dismissed || !model.selection || (!ops.stage && !ops.unstage)) { box.hidden = true; if (model.selection && !model.search) message('选区内没有可操作的修改'); return; }
+    const {start,end} = model.selection;
+    const rangeLabel = `${start+101}–${end+101} 行`;
+    $('inline-range').textContent = rangeLabel; $('card-range').textContent = `选中 ${rangeLabel}`;
+    $('state-text').textContent = ops.stage && ops.unstage ? '已暂存，另有修改' : ops.stage ? '未暂存修改' : '已暂存';
+    $('stage').hidden = !ops.stage; $('unstage').hidden = !ops.unstage;
+    $('stage').disabled = model.busy || !model.saved; $('unstage').disabled = model.busy;
+    $('stage').textContent = model.busy ? '正在核实…' : 'Stage 选中行';
+    $('reason').hidden = model.saved || !ops.stage;
+    box.hidden = false; box.className = 'stagebox ' + variant; position();
+  }
+  function position() {
+    if (box.hidden || !nativeRange || !model.selection) return;
+    const selection = getSelection();
+    if (selection.rangeCount && code.contains(selection.focusNode)) {
+      const endpoint = selection.getRangeAt(0).cloneRange();
+      const backwards = selection.focusNode === endpoint.startContainer && selection.focusOffset === endpoint.startOffset;
+      endpoint.collapse(backwards); const rect = endpoint.getBoundingClientRect(); if (rect.height) lastRect = rect;
+    }
+    if (!lastRect) return;
+    const bounds = $('frame').getBoundingClientRect(), width = $('frame').clientWidth, height = viewport.clientHeight;
+    const w = box.offsetWidth, h = box.offsetHeight, gap = 8;
+    let x = lastRect.right - bounds.left + gap, y = lastRect.bottom - bounds.top + gap;
+    if (x+w > width-6) x = lastRect.left - bounds.left - w - gap;
+    if (y+h > height-6) y = lastRect.top - bounds.top - h - gap;
+    box.style.left = Math.max(6,Math.min(x,width-w-6)) + 'px';
+    box.style.top = Math.max(6,Math.min(y,height-h-6)) + 'px';
+  }
+  async function operate(operation) {
+    if (model.busy || !model.selection || operation === 'stage' && !model.saved) return;
+    const selection = {...model.selection}, range = nativeRange?.cloneRange(), beforeScroll = {top:viewport.scrollTop,left:viewport.scrollLeft}, revision = model.revision, acceptedInteraction = interaction;
+    model.busy = true; show(); message('正在核实选中行…');
+    await new Promise(resolve => setTimeout(resolve,450));
+    if (revision !== model.revision) return;
+    model.apply(operation,selection); model.busy = false; markers();
+    if (acceptedInteraction === interaction) {
+      if (range && code.contains(range.startContainer) && document.activeElement === code) {
+        const selected = getSelection(); selected.removeAllRanges(); selected.addRange(range); nativeRange = range;
+      }
+      viewport.scrollTop = beforeScroll.top; viewport.scrollLeft = beforeScroll.left;
+    } else {
+      readSelection();
+    }
+    message(`${operation === 'stage' ? '已暂存' : '已取消暂存'}第 ${selection.start+101}–${selection.end+101} 行的修改`,true);
+    show();
+  }
+  function setVariant(value) {
+    variant = value;
+    document.querySelectorAll('[data-variant]').forEach(b => { b.classList.toggle('active',b.dataset.variant === variant); b.setAttribute('aria-pressed',String(b.dataset.variant === variant)); });
+    $('variant-description').textContent = variant === 'compact' ? 'A：范围与操作放在一行，靠近选区末端，尽量少遮挡代码。' : 'B：先显示选区范围和暂存状态，再显示操作，更明确，但遮挡面积较大。';
+    try { const url = new URL(location.href); url.searchParams.set('variant',variant); history.replaceState(null,'',url); } catch (_) {}
+    show();
+  }
+  function openFind() {
+    model.search = true; box.hidden = true; $('find').classList.add('open'); $('find-field').focus(); $('find-field').select(); message('查找中：选行操作收起');
+  }
+  function closeFind() { model.search = false; $('find').classList.remove('open'); code.focus({preventScroll:true}); message('已返回源码'); readSelection(); }
+  function nextMatch() {
+    const text = $('find-field').value; if (!text) return;
+    const walker = document.createTreeWalker(code,NodeFilter.SHOW_TEXT), matches = []; let node;
+    while ((node = walker.nextNode())) { let at = node.textContent.indexOf(text); while (at >= 0) { matches.push({node,at}); at = node.textContent.indexOf(text,at+text.length); } }
+    if (!matches.length) { $('match').textContent = '无匹配'; return; }
+    const next = (Number($('match').dataset.cursor || '-1')+1)%matches.length; $('match').dataset.cursor = String(next);
+    const match = matches[next], range = document.createRange(); range.setStart(match.node,match.at); range.setEnd(match.node,match.at+text.length);
+    const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); $('match').textContent = `${next+1} / ${matches.length}`;
+    rowOf(match.node).scrollIntoView({block:'nearest'}); $('find-field').focus({preventScroll:true});
+  }
+  document.addEventListener('selectionchange',() => { clearTimeout(selectionTimer); selectionTimer = setTimeout(() => { if (!dragging) readSelection(); },120); });
+  code.addEventListener('pointerdown',() => { dragging = true; model.dismissed = false; box.hidden = true; });
+  document.addEventListener('pointerup',() => { if (dragging) { dragging = false; readSelection(); } });
+  code.addEventListener('keydown',event => {
+    interaction++;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') { event.preventDefault(); openFind(); return; }
+    if (event.key === 'Escape') { model.dismissed = true; box.hidden = true; return; }
+    if (event.shiftKey && /Arrow|Home|End/.test(event.key)) { keyboardSelection = true; model.dismissed = false; box.hidden = true; }
+    else if (!event.ctrlKey && !event.metaKey && !event.altKey) { model.dismissed = false; box.hidden = true; }
+  });
+  code.addEventListener('keyup',() => { if (keyboardSelection) { keyboardSelection = false; readSelection(); } });
+  code.addEventListener('input',() => {
+    model.revision++; model.saved = false; model.busy = false; box.hidden = true;
+    const index = indexOf(getSelection().focusNode); if (index !== null) model.states[index] = model.states[index] === 'staged' ? 'mixed' : 'unstaged';
+    markers(); message('源码已编辑；先保存后才能 Stage');
+  });
+  document.addEventListener('pointerdown',event => {
+    if (!box.contains(event.target) && !$('context-menu').contains(event.target)) interaction++;
+    if (!code.contains(event.target) && !box.contains(event.target) && !$('context-menu').contains(event.target)) { model.dismissed = true; box.hidden = true; }
+    if (!$('context-menu').contains(event.target)) $('context-menu').classList.remove('open');
+  });
+  for (const id of ['stage','unstage','menu-stage','menu-unstage']) {
+    $(id).addEventListener('mousedown',event => event.preventDefault());
+    $(id).addEventListener('click',() => { $('context-menu').classList.remove('open'); operate(id.includes('unstage') ? 'unstage' : 'stage'); });
+  }
+  document.querySelectorAll('[data-variant]').forEach(b => b.addEventListener('click',() => { model.dismissed = false; setVariant(b.dataset.variant); }));
+  $('scenario').addEventListener('change',reset); $('reset').addEventListener('click',reset); $('sample').addEventListener('click',() => { viewport.scrollTop = 180; sample(); message('已选中示例修改'); });
+  $('save').addEventListener('click',() => { model.saved = true; model.dismissed = false; markers(); sample(); message('已模拟保存，可以暂存选中行'); });
+  $('find-toggle').addEventListener('click',openFind); $('find-close').addEventListener('click',closeFind);
+  $('find-next').addEventListener('mousedown',event => event.preventDefault()); $('find-next').addEventListener('click',nextMatch);
+  $('find-field').addEventListener('keydown',event => { if (event.key === 'Enter') { event.preventDefault(); nextMatch(); } if (event.key === 'Escape') { event.preventDefault(); closeFind(); } });
+  code.addEventListener('contextmenu',event => {
+    if (!model.selection || model.search) return;
+    const ops = model.operations(); if (!ops.stage && !ops.unstage) return;
+    event.preventDefault(); const menu = $('context-menu'), bounds = $('frame').getBoundingClientRect();
+    $('menu-stage').hidden = !ops.stage; $('menu-stage').disabled = !model.saved; $('menu-unstage').hidden = !ops.unstage;
+    menu.classList.add('open'); menu.style.left = Math.min(event.clientX-bounds.left,bounds.width-menu.offsetWidth-6)+'px'; menu.style.top = Math.min(event.clientY-bounds.top,bounds.height-menu.offsetHeight-6)+'px';
+  });
+  document.addEventListener('focusin',() => { $('focus-note').textContent = document.activeElement === code ? '焦点留在代码' : document.activeElement === $('find-field') ? '焦点在查找栏' : '正在使用原型控制'; });
+  viewport.addEventListener('wheel',() => interaction++,{passive:true});
+  viewport.addEventListener('scroll',() => { if (model.busy) interaction++; position(); });
+  window.addEventListener('resize',position);
+  setVariant(variant); reset();
+  window.prototypeState = () => ({variant,saved:model.saved,busy:model.busy,selection:model.selection,states:[...model.states],popupVisible:!box.hidden,focus:document.activeElement?.id,scrollTop:viewport.scrollTop,scrollLeft:viewport.scrollLeft});
+})();
+</script>
+</html>

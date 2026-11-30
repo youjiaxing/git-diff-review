@@ -66,6 +66,22 @@ public final class GitIndexTransactionTest {
                     List.of(new SelectedLines.Change(1, 3, 1, 1)), false, 1, 2);
             tx.commit(repeated, plan.text(), plan.exists(), plan.baseOrigins(), () -> true);
             check(git(root, "show", ":repeated.txt").equals("anchor\nx\nend\n"), "surviving duplicate row retains its exact original line ending");
+            String registryIndex = "\texamplekeys.No33UserAgeItemLackRange:      compileNo33UserAgeItemLackRange,\n"
+                    + "\texamplekeys.No34AccountScoreItemLackRange: compileNo34AccountScoreItemLackRange,\n";
+            String registryLocal = "\texamplekeys.No33UserAgeItemLackRange:       compileNo33UserAgeItemLackRange,\n"
+                    + "\texamplekeys.No34AccountScoreItemLackRange:  compileNo34AccountScoreItemLackRange,\n"
+                    + "\texamplekeys.No38MemberLevelAtMost:          compileNo38MemberLevelAtMost,\n"
+                    + "\texamplekeys.No39RegionGroupType:            compileNo39RegionGroupType,\n";
+            Files.writeString(root.resolve("registry.go"), registryIndex); git(root, "add", "registry.go");
+            Files.writeString(root.resolve("registry.go"), registryLocal);
+            var registry = tx.capture(root, "registry.go", StandardCharsets.UTF_8);
+            var registryPlan = SelectedLines.apply(registry.staged().text(), true, registryLocal, true,
+                    SelectedReplacementTest.changes(registry.staged().text(), registryLocal), true, 2, 3);
+            tx.commit(registry, registryPlan.text(), registryPlan.exists(), registryPlan.baseOrigins(), () -> true);
+            check(git(root, "show", ":registry.go").equals(registryIndex
+                            + "\texamplekeys.No38MemberLevelAtMost:          compileNo38MemberLevelAtMost,\n")
+                            && Files.readString(root.resolve("registry.go")).equals(registryLocal),
+                    "single registry Stage writes only No38 and preserves surrounding worktree alignment changes");
             Files.writeString(root.resolve("restore.txt"), "\uFEFFa\r\nb\r\n"); git(root, "add", "restore.txt");
             git(root, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "restore fixture");
             Files.delete(root.resolve("restore.txt")); git(root, "add", "restore.txt");
@@ -91,6 +107,28 @@ public final class GitIndexTransactionTest {
             var eofPlan = SelectedLines.apply(eofBefore, true, eofWanted, true, SelectedReplacementTest.changes(eofBefore, eofWanted), true, 0, 5);
             tx.commit(eofSnapshot, eofPlan.text(), eofPlan.exists(), eofPlan.baseOrigins(), () -> true);
             check(git(root, "show", ":eof-replacement.raw").equals("A\r\nB\r\nC\r\nkeep\nz"), "replacement plus EOF preserves untouched mixed LF line bytes");
+            String methodBefore = SelectedMethodTest.resource("index"), methodLocal = SelectedMethodTest.resource("local");
+            int methodFirst = methodLocal.indexOf("// GetAccountAgeDays"), methodLast = methodLocal.indexOf("\n\n// GetLottery", methodFirst) + 2;
+            String selectedMethod = methodLocal.substring(methodFirst, methodLast);
+            int methodStart = SelectedLines.lines(methodLocal.substring(0, methodFirst)).size();
+            int methodEnd = methodStart + SelectedLines.lines(selectedMethod).size();
+            String methodExpected = methodBefore.replace("func (s *profileStateSnapshot) Next()", selectedMethod + "func (s *profileStateSnapshot) Next()");
+            Files.writeString(root.resolve("method.go"), methodBefore.replace("\n", "\r\n")); git(root, "add", "method.go");
+            Files.writeString(root.resolve("method.go"), methodLocal);
+            String otherIndex = git(root, "show", ":other.txt");
+            var methodSnapshot = tx.capture(root, "method.go", StandardCharsets.UTF_8);
+            var methodPlan = SelectedLines.apply(methodBefore, true, methodLocal, true,
+                    SelectedReplacementTest.changes(methodBefore, methodLocal), true, methodStart, methodEnd);
+            tx.commit(methodSnapshot, methodPlan.text(), methodPlan.exists(), methodPlan.baseOrigins(), () -> true);
+            check(git(root, "show", ":method.go").equals(methodExpected.replace("\n", "\r\n")), "method-only Stage preserves exact original CRLF rows and excludes other function changes");
+            check(Files.readString(root.resolve("method.go")).equals(methodLocal) && git(root, "show", ":other.txt").equals(otherIndex),
+                    "method Stage preserves worktree and unrelated staged entry");
+            var methodUndoSnapshot = tx.capture(root, "method.go", StandardCharsets.UTF_8);
+            int undoStart = SelectedLines.lines(methodBefore.substring(0, methodBefore.indexOf("func (s *profileStateSnapshot) Next()"))).size();
+            var methodUndo = SelectedLines.apply(methodExpected, true, methodBefore, true,
+                    SelectedReplacementTest.changes(methodExpected, methodBefore), false, undoStart, undoStart + methodEnd - methodStart);
+            tx.commit(methodUndoSnapshot, methodUndo.text(), methodUndo.exists(), methodUndo.baseOrigins(), () -> true);
+            check(git(root, "show", ":method.go").equals(methodBefore.replace("\n", "\r\n")), "method-only Unstage restores exact baseline bytes");
             System.out.println("GitIndexTransactionTest: " + passed + " real Git checks passed");
         } finally {
             try (var paths = Files.walk(root)) { for (Path path : paths.sorted(Comparator.reverseOrder()).toList()) {

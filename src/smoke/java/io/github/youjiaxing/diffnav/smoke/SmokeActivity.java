@@ -54,6 +54,9 @@ public final class SmokeActivity implements StartupActivity.DumbAware {
     private MarkerGranularityChecks markerGranularity;
     private HorizontalNavigationChecks horizontalNavigation;
     private MarkerStateChecks markerStates;
+    private DiffWindowChecks diffWindow;
+    private NavigationHistoryChecks navigationHistory;
+    private PartialMethodChecks partialMethod;
 
     @Override public void runActivity(Project project) {
         String output = System.getProperty("diffnav.smoke.report");
@@ -121,7 +124,13 @@ public final class SmokeActivity implements StartupActivity.DumbAware {
         if (Boolean.getBoolean("diffnav.smoke.sourceOnly")) {
             if (sourceStaging == null) sourceStaging = new SourceStagingChecks(project, this::check);
             try {
-                if (Boolean.getBoolean("diffnav.smoke.nativePopupOnly") || Boolean.getBoolean("diffnav.smoke.markerPopupOnly")
+                if (Boolean.getBoolean("diffnav.smoke.methodOnly")
+                        ? (partialMethod == null ? partialMethod = new PartialMethodChecks(project, this::check) : partialMethod).tick()
+                        : Boolean.getBoolean("diffnav.smoke.historyOnly")
+                        ? (navigationHistory == null ? navigationHistory = new NavigationHistoryChecks(project, this::check) : navigationHistory).tick()
+                        : Boolean.getBoolean("diffnav.smoke.windowOnly")
+                        ? (diffWindow == null ? diffWindow = new DiffWindowChecks(project, this::check) : diffWindow).tick()
+                        : Boolean.getBoolean("diffnav.smoke.nativePopupOnly") || Boolean.getBoolean("diffnav.smoke.markerPopupOnly")
                         ? (nativeMarkerPopup == null ? nativeMarkerPopup = new NativeMarkerPopupChecks(project, this::check) : nativeMarkerPopup).tick()
                         : Boolean.getBoolean("diffnav.smoke.replacementOnly")
                         ? (replacementSelection == null ? replacementSelection = new ReplacementSelectionChecks(project, this::check) : replacementSelection).tick()
