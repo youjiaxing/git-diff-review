@@ -92,6 +92,8 @@ node scripts/run-source-marker-regression.mjs --ide-path "C:\path\to\GoLand" --j
 
 入口支持 `--skip-full`、`--plugin-archive`、`--dry-run` 和 `--timeout-ms`；具体参数以 `node scripts/run-source-marker-regression.mjs --help` 为准。Node.js 是用户入口，GoLand 适配器由 `DIFFNAV_PWSH` 指定或自动选择 `pwsh`。
 
+每次通过 `start-sandbox.ps1` 启动沙箱前会自动回收 `build/` 下的旧沙箱：已结束的沙箱删除 `system/` 索引缓存（约占 97% 空间），保留报告、日志和截图；只保留最近 10 个已结束沙箱，更早的整个删除。正在运行、10 分钟内新建及当前使用的沙箱不受影响。保留数量用环境变量 `DIFFNAV_SANDBOX_KEEP` 调整；手动预览或执行用 `pwsh -File scripts/sandbox-retention.ps1 [-Keep N] [-WhatIf]`。
+
 本地更新使用 `scripts/install-local.ps1`（同样传入 `-IdePath`／`-JdkPath`）。默认先校验并准备安装包，后台等待同一 GoLand 安装的进程完全退出、旧插件 JAR 的文件锁释放，然后备份旧目录、离线替换、核对唯一版本及摘要，成功后自动重新打开 GoLand。**保存并正常退出后不要手动重开，等待助手完成更新。** 助手不会关闭 IDE；失败会恢复旧目录，恢复被锁阻塞时记录 `recovery_pending` 并等待释放。状态文件路径会输出到终端，备份保存在 IDE 配置目录的 `diffnav-update` 下。
 
 怀疑更新未生效时，运行只读诊断：`node scripts/inspect-local-update.mjs --ide-path "C:\path\to\GoLand"`。它分别报告更新计划、归档与安装 JAR 摘要、助手进程身份、上次等待原因及当前进程对应的启动日志版本；`--json` 输出完整证据，其他路径参数见 `--help`。旧状态文件不证明助手仍运行，启动日志也不能证明运行中 JAR 的摘要；无法核实的项显示“未确认”。Node.js 的文件与日志检查跨平台，当前进程探测仅适配 Windows，并复用 `DIFFNAV_PWSH` 或已安装的 PowerShell；自定义 IDE 目录请显式传入配置、系统及日志路径。新增助手会区分等待目标进程退出与等待 JAR 独占访问，旧助手缺失的原因不会被倒推。

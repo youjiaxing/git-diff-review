@@ -22,6 +22,8 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$PluginArchive) { & "$PSScriptRoot\build-local.ps1" -IdePath $IdePath -JdkPath $JdkPath }
 elseif (!(Test-Path -LiteralPath $PluginArchive -PathType Leaf)) { throw 'PluginArchive must be an existing plugin ZIP.' }
 $sandbox = Join-Path (Join-Path $root 'build') $SandboxName
+. "$PSScriptRoot\sandbox-retention.ps1"
+Invoke-SandboxRetention -Root $root -Exclude $sandbox
 $fixture = Join-Path $sandbox 'diffnav-fixture'
 if ((Test-Path -LiteralPath "$fixture\.git") -and !$Reuse) { throw 'A sandbox fixture already exists. Use -Reuse to run again.' }
 $testConfig = if ($TestConfigPath) { [IO.Path]::GetFullPath($TestConfigPath) } else { Join-Path $sandbox 'config' }
