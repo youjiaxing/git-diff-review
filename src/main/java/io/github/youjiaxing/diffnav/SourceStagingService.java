@@ -334,6 +334,10 @@ public final class SourceStagingService implements Disposable {
         }
         void request() {
             if (closed || editor.isDisposed()) return;
+            // An approved Stage/Unstage is committing against its ticket. A background refresh (e.g. the
+            // GitStageTracker update from the previous operation) must not bump the generation and cancel it;
+            // finish() requests a fresh state. Document edits and closing still invalidate directly.
+            if (busy) return;
             if (deferRefresh()) {
                 closeSelectionToolbar();
                 // Ctrl+F changes the editor selection while focus belongs to the
@@ -442,30 +446,41 @@ public final class SourceStagingService implements Disposable {
             closeSelectionToolbar();
             busy = true; buttons(); label.setText("正在核实选中行…");
             later(() -> {
-                if (!result.ticket.current()) { finish("内容或选区已变化，已取消本次操作"); return; }
-                if (plan.result.needsPreview() && !new LineStaging.SelectionPreview(project, plan.before, plan.result.text(), operation).showAndGet()) { finish(null); return; }
-                if (!result.ticket.current()) { finish("内容或选区已变化，已取消本次操作"); return; }
-                var guard = SelectionWriteGuard.acquire(result.snapshot.index());
-                if (guard == null) { finish("此仓库正在执行另一项选行操作，请稍后重试"); return; }
-                label.setText("正在更新暂存版本…");
-                ApplicationManager.getApplication().executeOnPooledThread(() -> {
-                    try {
-                        result.transaction.commit(result.snapshot, plan.result.text(), plan.result.exists(), plan.result.baseOrigins(), result.ticket::stable);
-                        later(() -> {
-                            guard.close();
-                            if (!project.isDisposed()) {
-                                com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshNioFiles(List.of(result.snapshot.index()), true, false, null);
-                                git4idea.index.vfs.GitIndexFileSystemRefresher.refreshFilePaths(project,
-                                        List.of(com.intellij.vcsUtil.VcsUtil.getFilePath(file)));
-                                GitStageTracker.getInstance(project).updateTrackerState();
-                            }
-                            finish(null);
-                        });
-                    } catch (Exception failure) { later(() -> { guard.close(); finish(failure.getMessage()); }); }
-                });
+                SelectionWriteGuard held = null;
+                // Every exit must reach finish(): busy suppresses request(), so a skipped finish would freeze the binding.
+                try {
+                    if (!result.ticket.current()) { finish("内容或选区已变化，已取消本次操作"); return; }
+                    if (plan.result.needsPreview() && !new LineStaging.SelectionPreview(project, plan.before, plan.result.text(), operation).showAndGet()) { finish(null); return; }
+                    if (!result.ticket.current()) { finish("内容或选区已变化，已取消本次操作"); return; }
+                    var guard = held = SelectionWriteGuard.acquire(result.snapshot.index());
+                    if (guard == null) { finish("此仓库正在执行另一项选行操作，请稍后重试"); return; }
+                    label.setText("正在更新暂存版本…");
+                    ApplicationManager.getApplication().executeOnPooledThread(() -> {
+                        try {
+                            result.transaction.commit(result.snapshot, plan.result.text(), plan.result.exists(), plan.result.baseOrigins(), result.ticket::stable);
+                            later(() -> {
+                                try {
+                                    guard.close();
+                                    if (!project.isDisposed()) {
+                                        com.intellij.openapi.vfs.LocalFileSystem.getInstance().refreshNioFiles(List.of(result.snapshot.index()), true, false, null);
+                                        git4idea.index.vfs.GitIndexFileSystemRefresher.refreshFilePaths(project,
+                                                List.of(com.intellij.vcsUtil.VcsUtil.getFilePath(file)));
+                                        GitStageTracker.getInstance(project).updateTrackerState();
+                                    }
+                                } finally { finish(null); }
+                            });
+                        } catch (Exception failure) { later(() -> { guard.close(); finish(failure.getMessage()); }); }
+                    });
+                } catch (RuntimeException | Error failure) {
+                    if (held != null) held.close();
+                    finish(null);
+                    throw failure;
+                }
             });
         }
         void finish(String failure) {
+            // The pre-operation plan is obsolete even if request() below is deferred (e.g. Find bar open).
+            ready = null;
             busy = false;
             if (markerPopup != null) markerPopup.executing = false;
             if (failure != null && !project.isDisposed()) {
