@@ -375,10 +375,11 @@ public final class SourceStagingService implements Disposable {
                             return;
                         }
                         ready = result;
-                        if (result.summary.isEmpty()) hide(); else {
-                            show();
-                            label.setText(!ticket.selected && !project.getService(SourceMarkerService.class).active(editor.getDocument())
-                                    ? "暂存状态使用 IDE 原生标记；选中代码可查看文字状态和操作" : result.summary);
+                        // The source editor shows no header: without a selection it only repeated a static hint,
+                        // and attaching it on selection would shift the code. Actions live in the selection toolbar,
+                        // context menu and gutter popup; buttons() keeps the eligibility state they share.
+                        hide();
+                        if (!result.summary.isEmpty()) {
                             buttons();
                             showSelectionToolbar(result);
                         }
@@ -386,13 +387,6 @@ public final class SourceStagingService implements Disposable {
                     });
                 } catch (Exception failure) { later(() -> { if (ticket.stable()) { hide(); ready = null; } }); }
             });
-        }
-        void show() {
-            if (deferRefresh()) { refreshDeferred = true; return; }
-            if (editor.getHeaderComponent() == wrapper && wrapper != null) return;
-            originalHeader = editor.getHeaderComponent(); wrapper = new JPanel(new BorderLayout());
-            if (originalHeader != null) wrapper.add(originalHeader, BorderLayout.NORTH);
-            wrapper.add(header, BorderLayout.SOUTH); editor.setHeaderComponent(wrapper);
         }
         void hide() {
             if (deferRefresh()) { refreshDeferred = true; return; }
