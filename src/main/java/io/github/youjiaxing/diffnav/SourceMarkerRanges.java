@@ -15,9 +15,19 @@ final class SourceMarkerRanges {
     private record State(byte type, boolean staged, boolean unstaged) {}
 
     static List<Mark> build(int indexLines, int localLines, List<SelectedLines.Change> staged, List<SelectedLines.Change> local) {
+        return build(0, indexLines, localLines, staged, local, false, false);
+    }
+
+    /**
+     * {@code headTail}/{@code indexTail}: the base text ends with ComparisonManager's synthetic empty logical line
+     * (empty text or a terminal LF). Replacing only that synthetic line means content was appended, so it is an
+     * insertion as Git reports it, not a modification of a real line.
+     */
+    static List<Mark> build(int headLines, int indexLines, int localLines, List<SelectedLines.Change> staged,
+                            List<SelectedLines.Change> local, boolean headTail, boolean indexTail) {
         byte[] stagedTypes = new byte[indexLines];
         for (var c : staged) {
-            byte type = c.baseStart() == c.baseEnd() ? Range.INSERTED : Range.MODIFIED;
+            byte type = c.baseStart() == c.baseEnd() || appendedTail(c, headTail, headLines, indexLines) ? Range.INSERTED : Range.MODIFIED;
             Arrays.fill(stagedTypes, c.desiredStart(), c.desiredEnd(), type);
         }
         State[] rows = new State[localLines];
@@ -34,7 +44,8 @@ final class SourceMarkerRanges {
                 byte prior = oldCount == newCount ? stagedTypes[c.baseStart() + line - c.desiredStart()]
                         : hasStaged && allInserted(stagedTypes, c.baseStart(), c.baseEnd()) ? Range.INSERTED : Range.EQUAL;
                 boolean isStaged = oldCount == newCount ? prior != Range.EQUAL : hasStaged;
-                byte type = isStaged && prior != Range.EQUAL ? prior : oldCount == 0 ? Range.INSERTED : Range.MODIFIED;
+                byte type = isStaged && prior != Range.EQUAL ? prior
+                        : oldCount == 0 || appendedTail(c, indexTail, indexLines, localLines) ? Range.INSERTED : Range.MODIFIED;
                 rows[line] = new State(type, isStaged, true);
             }
             fromIndex = c.baseEnd(); fromLocal = c.desiredEnd();
@@ -57,6 +68,14 @@ final class SourceMarkerRanges {
         result.sort(Comparator.comparingInt(Range::getLine1).thenComparingInt(Range::getLine2));
         return List.copyOf(result);
     }
+
+    /** The change replaces only the base's synthetic final empty line and extends to the end of the desired text. */
+    private static boolean appendedTail(SelectedLines.Change c, boolean baseTail, int baseLines, int desiredLines) {
+        return baseTail && c.baseEnd() - c.baseStart() == 1 && c.baseEnd() == baseLines && c.desiredEnd() == desiredLines;
+    }
+
+    /** True when ComparisonManager will see a synthetic empty final line in this text. */
+    static boolean syntheticTail(String text) { return text.isEmpty() || text.endsWith("\n"); }
 
     private static boolean allInserted(byte[] types, int start, int end) {
         for (int k = start; k < end; k++) if (types[k] != Range.INSERTED) return false;

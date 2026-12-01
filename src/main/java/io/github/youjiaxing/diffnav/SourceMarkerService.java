@@ -145,8 +145,9 @@ public final class SourceMarkerService implements Disposable {
             }
             ApplicationManager.getApplication().executeOnPooledThread(() -> {
                 try {
-                    var fine = SourceMarkerRanges.build(SourceMarkerRanges.lineCount(captured.index), SourceMarkerRanges.lineCount(captured.local),
-                            changes(captured.head, captured.index), changes(captured.index, captured.local));
+                    var fine = SourceMarkerRanges.build(SourceMarkerRanges.lineCount(captured.head), SourceMarkerRanges.lineCount(captured.index),
+                            SourceMarkerRanges.lineCount(captured.local), changes(captured.head, captured.index), changes(captured.index, captured.local),
+                            SourceMarkerRanges.syntheticTail(captured.head), SourceMarkerRanges.syntheticTail(captured.index));
                     ApplicationManager.getApplication().invokeLater(() -> {
                         if (closed || ticket != generation || !enabled() || tracker.isReleased()) return;
                         fallback = null;

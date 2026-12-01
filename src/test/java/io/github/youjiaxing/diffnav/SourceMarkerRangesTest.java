@@ -31,6 +31,30 @@ public final class SourceMarkerRangesTest {
         var besideDelete = SourceMarkerRanges.build(2, 2, List.of(new SelectedLines.Change(1, 2, 1, 1)), List.of(new SelectedLines.Change(1, 2, 1, 2)));
         require(point(besideDelete, 1).staged && !point(besideDelete, 1).unstaged, "staged deletion must not inherit next row local edit");
         require(!row(besideDelete, 1).staged && row(besideDelete, 1).unstaged, "row after staged deletion remains independently unstaged");
+        // Change lists below are the real ComparisonManager.compareLines output for the quoted texts.
+        // HEAD '' -> INDEX 'def|hij|123|456|' -> LOCAL 'abc|def|hij|123|456|789|666' (no terminal LF).
+        var appended = SourceMarkerRanges.build(1, 5, 7, List.of(new SelectedLines.Change(0, 0, 0, 4)),
+                List.of(new SelectedLines.Change(0, 0, 0, 1), new SelectedLines.Change(4, 5, 5, 7)), true, true);
+        require(row(appended, 0).getType() == Range.INSERTED && !row(appended, 0).staged, "prepended line is an unstaged insertion");
+        for (int line = 1; line <= 4; line++) require(row(appended, line).getType() == Range.INSERTED && row(appended, line).staged
+                && !row(appended, line).unstaged, "staged new-file line " + line + " stays a staged insertion");
+        require(row(appended, 5).getType() == Range.INSERTED && row(appended, 6).getType() == Range.INSERTED
+                && !row(appended, 5).staged && row(appended, 5).unstaged, "lines appended after the terminal LF are insertions, not modifications");
+        // 'a|' -> 'a|b': ComparisonManager replaces the synthetic final empty line.
+        require(row(SourceMarkerRanges.build(0, 2, 2, List.of(), List.of(new SelectedLines.Change(1, 2, 1, 2)), false, true), 1).getType()
+                == Range.INSERTED, "appending after a terminal LF is an insertion");
+        // 'a||' -> 'a||b': a real empty line stays; only the synthetic one is replaced.
+        require(row(SourceMarkerRanges.build(0, 3, 3, List.of(), List.of(new SelectedLines.Change(2, 3, 2, 3)), false, true), 2).getType()
+                == Range.INSERTED, "appending after a real empty line is an insertion");
+        // Without a synthetic tail (no terminal LF) a replaced final line is a real modification.
+        require(row(SourceMarkerRanges.build(0, 2, 2, List.of(), List.of(new SelectedLines.Change(1, 2, 1, 2)), false, false), 1).getType()
+                == Range.MODIFIED, "replacing a real final line stays a modification");
+        // 'a|b|' -> 'a|X|': replacing a real middle line is never treated as an append, even with a synthetic tail.
+        require(row(SourceMarkerRanges.build(0, 3, 3, List.of(), List.of(new SelectedLines.Change(1, 2, 1, 2)), false, true), 1).getType()
+                == Range.MODIFIED, "replacement of a real line stays a modification");
+        // Staged side: HEAD 'a|' -> INDEX 'a|b' then LOCAL equal to INDEX.
+        var stagedAppend = SourceMarkerRanges.build(2, 2, 2, List.of(new SelectedLines.Change(1, 2, 1, 2)), List.of(), true, false);
+        require(row(stagedAppend, 1).getType() == Range.INSERTED && row(stagedAppend, 1).staged, "staged append after terminal LF is an insertion");
         System.out.println("SourceMarkerRangesTest: line and boundary checks passed");
     }
     private static SourceMarkerRanges.Mark row(List<SourceMarkerRanges.Mark> marks, int line) {
